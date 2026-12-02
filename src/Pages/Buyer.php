@@ -52,12 +52,25 @@ class Buyer
         return $labels;
     }
 
+    /** True when this request came in on the console host (console.gts.giin.co.rw). */
+    private static function isConsoleHost(): bool
+    {
+        $host = strtolower((string) ($_SERVER['HTTP_HOST'] ?? ''));
+        return str_starts_with($host, 'console.');
+    }
+
     /** Main dispatch. Returns the full page HTML. */
     public static function handle(): string
     {
         $page = Helpers::get('page', '');
         if ($page === '') {
             $page = 'splash';
+        }
+        // On the console host there is no buyer hub: the splash leads to
+        // the Platform Owner sign in, and any other buyer page goes
+        // straight there. The sign in lives in public/console.php.
+        if (self::isConsoleHost() && $page !== 'splash') {
+            Helpers::redirect('console.php');
         }
         if ($page === 'rotating') {
             self::rotatingJson();
@@ -243,7 +256,7 @@ class Buyer
      * The guest wallet. The phone number or the email is the key: the
      * wallet is open when this device bought a ticket (checkout unlocks
      * it at once) or when the buyer proved the number or the email with
-     * a one time code by SMS or by email.
+     * a one time code by WhatsApp or by email.
      */
     private static function walletPhone(): string
     {
@@ -383,12 +396,16 @@ class Buyer
             }
             $delay += 0.06;
         }
+        // On the console host the splash leads to the Platform Owner sign
+        // in, not to the fan workspace picker. Both the timer and the tap
+        // go to the same place.
+        $next = self::isConsoleHost() ? 'console.php' : 'index.php?page=picker';
         $body = '<main class="splash" id="splash" data-tip="Tap to continue">'
             . '<div class="splash-rings"><img src="assets/img/giin-tickets-logo.svg" alt="GIIN Tickets logo" class="splash-logo"></div>'
             . '<h1 class="splash-name">' . $letters . '</h1>'
             . '</main>'
-            . '<script>setTimeout(function(){window.location.href="index.php?page=picker";},2800);'
-            . 'document.getElementById("splash").addEventListener("click",function(){window.location.href="index.php?page=picker";});</script>'
+            . '<script>setTimeout(function(){window.location.href="' . $next . '";},2800);'
+            . 'document.getElementById("splash").addEventListener("click",function(){window.location.href="' . $next . '";});</script>'
             . '</body></html>';
         return Layout::head('GIIN Ticketing System', '', 'dark') . $body;
     }
@@ -978,11 +995,11 @@ class Buyer
             $sentTo = (string) ($_SESSION['gts_wallet_code_sent_to'] ?? '');
             $sentChannel = (string) ($_SESSION['gts_wallet_code_channel'] ?? 'phone');
             $body .= '<div class="card"><h2>Find my tickets</h2>'
-                . '<p class="muted">Use the phone number or the email you bought with. We send a one time code by SMS or by email, and the code loads your tickets. No account, no password.</p>'
+                . '<p class="muted">Use the phone number or the email you bought with. We send a one time code by WhatsApp or by email, and the code loads your tickets. No account, no password.</p>'
                 . '<form class="form" method="post" action="index.php?page=mytickets">'
                 . Helpers::csrfField()
                 . '<input type="hidden" name="action" value="wallet_send_code">'
-                . '<p><label><input type="radio" name="channel" value="phone" ' . ($sentChannel === 'email' ? '' : 'checked') . ' data-tip="Send the code by SMS"> Phone number</label> '
+                . '<p><label><input type="radio" name="channel" value="phone" ' . ($sentChannel === 'email' ? '' : 'checked') . ' data-tip="Send the code by WhatsApp"> Phone number</label> '
                 . '<label><input type="radio" name="channel" value="email" ' . ($sentChannel === 'email' ? 'checked' : '') . ' data-tip="Send the code by email"> Email</label></p>'
                 . '<div id="wallet_phone_row"><label for="wallet_phone">Phone number</label>'
                 . '<input type="tel" id="wallet_phone" name="phone" value="' . Helpers::esc($sentChannel !== 'email' && $sentTo !== '' ? $sentTo : self::buyerPhone()) . '" data-tip="Phone number used when you bought the ticket"></div>'
@@ -998,8 +1015,8 @@ class Buyer
                     . '<input type="hidden" name="action" value="wallet_verify_code">'
                     . '<input type="hidden" name="channel" value="' . Helpers::esc($sentChannel) . '">'
                     . '<input type="hidden" name="' . ($byMail ? 'email' : 'phone') . '" value="' . Helpers::esc($sentTo) . '">'
-                    . '<label for="wallet_code">Code from the ' . ($byMail ? 'email' : 'SMS') . '</label>'
-                    . '<input type="text" id="wallet_code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required data-tip="Six digit code from the ' . ($byMail ? 'email' : 'SMS') . '">'
+                    . '<label for="wallet_code">Code from the ' . ($byMail ? 'email' : 'WhatsApp') . '</label>'
+                    . '<input type="text" id="wallet_code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required data-tip="Six digit code from the ' . ($byMail ? 'email' : 'WhatsApp') . '">'
                     . '<p><button class="btn" type="submit" data-tip="Load my tickets into the wallet">Load my tickets</button></p>'
                     . '</form>'
                     . '<p class="muted">Code sent to ' . Helpers::esc($sentTo) . '. It expires in 60 seconds.</p>';
@@ -1269,7 +1286,7 @@ class Buyer
     }
 
     /**
-     * Guest wallet, step 1: send a one time code by SMS to the phone
+     * Guest wallet, step 1: send a one time code by WhatsApp to the phone
      * number, or by email to the email address. The number or the email
      * is the key to the wallet. The code lives for 60 seconds only.
      */
@@ -1305,8 +1322,8 @@ class Buyer
             $_SESSION['gts_wallet_code_sent_to'] = $phone;
             $_SESSION['gts_wallet_code_channel'] = 'phone';
             $_SESSION['gts_buyer_phone'] = $phone;
-            $mode = gts_config('sms')['mode'] ?? 'test';
-            $note = $mode === 'test' ? ' (Test mode: the SMS is logged, nothing is really sent.)' : '';
+            $mode = (string) (PlatformSettings::effectiveConfig('whatsapp')['mode'] ?? 'test');
+            $note = $mode === 'test' ? ' (Test mode: the WhatsApp message is logged, nothing is really sent.)' : '';
             Helpers::flash('ok', $result['message'] . $note);
         } else {
             Helpers::flash('error', $result['message']);
@@ -1314,7 +1331,7 @@ class Buyer
         Helpers::redirect('index.php?page=mytickets');
     }
 
-    /** Guest wallet, step 2: the code from the SMS or the email opens the wallet. */
+    /** Guest wallet, step 2: the code from WhatsApp or the email opens the wallet. */
     private static function postWalletVerifyCode(): void
     {
         $channel = Helpers::post('channel', (string) ($_SESSION['gts_wallet_code_channel'] ?? 'phone')) === 'email' ? 'email' : 'phone';
@@ -1332,7 +1349,7 @@ class Buyer
         }
         $phone = PhoneCodes::normalize(Helpers::post('phone', (string) ($_SESSION['gts_wallet_code_sent_to'] ?? '')));
         if ($phone === '' || !PhoneCodes::verifyCode($phone, $code)) {
-            Helpers::flash('error', 'That code did not match. Check the SMS and try again, or ask for a new code.');
+            Helpers::flash('error', 'That code did not match. Check WhatsApp and try again, or ask for a new code.');
             Helpers::redirect('index.php?page=mytickets');
         }
         self::unlockWallet($phone);

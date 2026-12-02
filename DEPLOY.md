@@ -99,6 +99,7 @@ webhooks all live in `public/`, which is the web root.
    - `payments`: leave mode `test` until the MoMo keys in the
      "Still needed" section arrive.
    - `sms`: leave mode `test` until an SMS provider is chosen.
+   - `whatsapp`: leave mode `test` until the Meta app, business number and approved template are set up (WhatsApp card in the console).
 3. Double check that `config/config.php` is outside the web root and
    that `.gitignore` covers it. Try opening
    `https://gts.giin.co.rw/../config/config.php` in a browser: it
@@ -166,7 +167,7 @@ php tests/smoke.php
    and sync offline scans back when the network returns). Season passes
    scan at the gate too, but only after today's game is picked, and a
    pass admits once per game. Buyers find their tickets in My Tickets
-   with their phone number or email and a one time code by SMS or email, no account needed.
+   with their phone number or email and a one time code by WhatsApp or email, no account needed.
 3. Confirm the Ministry official seating plan. The system ships with
    the working layout (22,000 seats, 19 gates) pending the official
    plan. If the Ministry supplies different per gate counts, Rocky
@@ -195,6 +196,10 @@ Ministry: no real money moves, no real ticket email is sent.
 - SMS provider details: provider name, API key, sender name. These
   fill `sms` in `config/config.php`. Until they arrive, SMS stays in
   test mode.
+- WhatsApp details for the one time code: phone number ID, access token,
+  template name, language. These fill `whatsapp` in `config/config.php`,
+  or the WhatsApp card in the console. Until they arrive, codes stay in
+  test mode and are only logged, never sent.
 - Webhook URLs to give the providers once the live address is known:
   `https://gts.giin.co.rw/webhook.php?provider=mtn` and
   `https://gts.giin.co.rw/webhook.php?provider=orange`. The

@@ -64,6 +64,17 @@ return [
         'sender'   => 'GIIN Tickets',
     ],
 
+    // WhatsApp. Mode test logs codes; live sends an Authentication
+    // template through the Meta WhatsApp Cloud API. Authentication
+    // messages are charged per delivered message on Meta's rate card.
+    'whatsapp' => [
+        'mode'            => 'test',
+        'phone_number_id' => '',
+        'access_token'    => '',
+        'template'        => 'gts_otp',
+        'language'        => 'en_US',
+    ],
+
     // Payments. Mode test simulates a successful payment and records it as
     // a test payment. Live modes need real credentials from the Ministry
     // accounts; the system never claims a live payment works without them.

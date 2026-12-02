@@ -1,6 +1,6 @@
 <?php
 // GIIN Ticketing System - one time codes for the guest wallet.
-// A buyer enters their phone number, gets a 6 digit code by SMS, and the
+// A buyer enters their phone number, gets a 6 digit code by WhatsApp, and the
 // code loads their tickets into the wallet. No password, no account. The
 // code is stored only as an HMAC with the server secret, expires after
 // 60 seconds, works once, and is rate limited per phone. No em dashes or
@@ -31,7 +31,7 @@ class PhoneCodes
     }
 
     /**
-     * Create a fresh code for a phone and send it by SMS. Returns
+     * Create a fresh code for a phone and send it by WhatsApp. Returns
      * ['ok' => bool, 'message' => string]. Older unused codes for the
      * same phone and purpose are cancelled first.
      */
@@ -58,14 +58,14 @@ class PhoneCodes
             "INSERT INTO phone_codes (phone, purpose, code_hash, expires_at, attempts, used_at, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
             [$phone, $purpose, $hash, gmdate('Y-m-d H:i:s', time() + self::TTL_MINUTES * 60), Database::now()]
         );
-        if (!Sms::sendWalletCode($phone, $code)) {
+        if (!WhatsApp::sendAuthCode($phone, $code)) {
             Database::run(
                 "UPDATE phone_codes SET used_at = ? WHERE phone = ? AND purpose = ? AND code_hash = ? AND used_at IS NULL",
                 [Database::now(), $phone, $purpose, $hash]
             );
             return ['ok' => false, 'message' => 'The code could not be sent. Try again in a moment.'];
         }
-        return ['ok' => true, 'message' => 'Code sent by SMS to ' . $phone . '. It expires in 60 seconds.'];
+        return ['ok' => true, 'message' => 'Code sent by WhatsApp to ' . $phone . '. It expires in 60 seconds.'];
     }
 
     /**

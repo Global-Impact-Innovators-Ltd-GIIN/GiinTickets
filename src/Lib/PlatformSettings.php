@@ -5,7 +5,7 @@
 // setting has a default, so a fresh install behaves exactly as before
 // until the Platform Owner changes something. Nothing here ever holds
 // a workspace's sales, buyers or revenue. Integration keys (MTN, Orange,
-// SMS, Email, Webhooks) are set up in the guided cards at the bottom of
+// SMS, WhatsApp, Email, Webhooks) are set up in the guided cards at the bottom of
 // the settings page: they are stored here, shown back only masked, never
 // written to the audit log in full, and they only take effect once saved.
 // Test mode stays on until a connection test passes and the owner switches
@@ -117,7 +117,7 @@ class PlatformSettings
                 ],
             ],
         ];
-        // The five guided integration cards come after the core groups.
+        // The six guided integration cards come after the core groups.
         self::$definitionsCache = array_merge($core, Integrations::groups());
         return self::$definitionsCache;
     }
@@ -272,7 +272,7 @@ class PlatformSettings
     }
 
     /**
-     * Config for one section (mail, sms, payments) with the portal values
+     * Config for one section (mail, sms, whatsapp, payments) with the portal values
      * layered on top of config.php. A portal value only wins when the
      * owner has saved a non-empty value for it; an empty portal field
      * never blanks a config value, and a fresh install behaves exactly
@@ -322,6 +322,27 @@ class PlatformSettings
                 $sender = self::portalOverride('int_sms_sender');
                 if ($sender !== null) {
                     $base['sender'] = $sender;
+                }
+            } elseif ($section === 'whatsapp') {
+                $mode = self::portalOverride('int_wa_mode');
+                if ($mode !== null) {
+                    $base['mode'] = $mode === 'live' ? 'live' : 'test';
+                }
+                $numberId = self::portalOverride('int_wa_phone_number_id');
+                if ($numberId !== null) {
+                    $base['phone_number_id'] = $numberId;
+                }
+                $token = self::secret('int_wa_access_token');
+                if ($token !== '') {
+                    $base['access_token'] = $token;
+                }
+                $template = self::portalOverride('int_wa_template');
+                if ($template !== null) {
+                    $base['template'] = $template;
+                }
+                $language = self::portalOverride('int_wa_language');
+                if ($language !== null) {
+                    $base['language'] = $language;
                 }
             } elseif ($section === 'payments') {
                 $mtn = (array) ($base['mtn'] ?? []);
@@ -478,6 +499,9 @@ class PlatformSettings
                 return [false, '', 'The Send address must start with https://. Copy the full address from your SMS provider.'];
             }
             if ($key === 'int_sms_test_phone' && $value !== '' && !preg_match('/^\+?[0-9][0-9 ]{8,}$/', $value)) {
+                return [false, '', 'The Test phone does not look right. Type it with the country code, for example +250 788 123 456.'];
+            }
+            if ($key === 'int_wa_test_phone' && $value !== '' && !preg_match('/^\+?[0-9][0-9 ]{8,}$/', $value)) {
                 return [false, '', 'The Test phone does not look right. Type it with the country code, for example +250 788 123 456.'];
             }
             $max = (int) ($def['maxlength'] ?? 500);

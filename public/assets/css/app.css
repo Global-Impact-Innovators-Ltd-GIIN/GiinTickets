@@ -76,12 +76,15 @@ button { cursor: pointer; }
   max-width: 1100px; margin: 0 auto; padding: 8px 12px;
   display: flex; align-items: center; gap: 10px; min-height: 56px;
 }
-.brand { display: flex; align-items: center; gap: 8px; text-decoration: none; color: var(--text); }
+.brand { display: flex; align-items: center; gap: 8px; text-decoration: none; color: var(--text); flex-shrink: 0; }
 .brand-logo { height: 34px; width: auto; }
 .brand-name { font-weight: 800; font-size: 19px; color: var(--blue); letter-spacing: 0.2px; white-space: nowrap; }
-.ws-badge { display: flex; align-items: center; margin-left: 2px; text-decoration: none; color: var(--text); }
-.ws-logo { height: 36px; width: 36px; border-radius: 50%; object-fit: cover; border: 2px solid var(--border); background: #fff; }
-.ws-name { font-size: 13px; color: var(--muted); }
+/* The workspace badge may shrink, and a long workspace name is cut with
+   an ellipsis instead of wrapping over the brand name. On a 360px phone
+   the brand, back button and theme toggle all stay reachable. */
+.ws-badge { display: flex; align-items: center; margin-left: 2px; text-decoration: none; color: var(--text); min-width: 0; flex-shrink: 1; overflow: hidden; }
+.ws-logo { height: 36px; width: 36px; border-radius: 50%; object-fit: cover; border: 2px solid var(--border); background: #fff; flex-shrink: 0; }
+.ws-name { font-size: 13px; color: var(--muted); max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .theme-toggle {
   margin-left: auto; width: 42px; height: 42px; border-radius: 50%;
   border: 1px solid var(--border); background: var(--surface-muted);
@@ -93,7 +96,7 @@ button { cursor: pointer; }
 .back-btn {
   text-decoration: none; color: var(--blue); font-weight: 600; font-size: 14px;
   padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border);
-  background: var(--surface-muted); white-space: nowrap;
+  background: var(--surface-muted); white-space: nowrap; flex-shrink: 0;
 }
 
 /* Page */

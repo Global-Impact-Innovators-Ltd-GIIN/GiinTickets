@@ -627,6 +627,7 @@ class Platform
         $mailMode = $cfg['mail']['mode'] ?? 'test';
         $payMode = $cfg['payments']['mode'] ?? 'test';
         $smsMode = $cfg['sms']['mode'] ?? 'test';
+        $waMode = $cfg['whatsapp']['mode'] ?? 'test';
         $logDir = GTS_ROOT . '/storage/logs';
         $logs = [];
         if (is_dir($logDir)) {
@@ -649,6 +650,7 @@ class Platform
             . '<div class="kv"><span>Mail mode</span><b>' . Helpers::esc($mailMode) . '</b></div>'
             . '<div class="kv"><span>Payments mode</span><b>' . Helpers::esc($payMode) . '</b></div>'
             . '<div class="kv"><span>SMS mode</span><b>' . Helpers::esc($smsMode) . '</b></div>'
+            . '<div class="kv"><span>WhatsApp mode</span><b>' . Helpers::esc($waMode) . '</b></div>'
             . '<div class="kv"><span>Seat hold</span><b>' . (int) (gts_config('hold_minutes') ?? 10) . ' minutes</b></div>'
             . '<div class="kv"><span>Currency</span><b>' . Helpers::esc((string) (gts_config('currency') ?? 'LD')) . '</b></div>'
             . '<div class="kv"><span>Base URL</span><b>' . Helpers::esc((string) (gts_config('base_url') ?? '')) . '</b></div>'
@@ -658,6 +660,7 @@ class Platform
             . '<div class="kv"><span>Orange Money</span><b>' . ($payMode === 'test' ? 'Test mode (no live credentials)' : 'Live mode') . '</b></div>'
             . '<div class="kv"><span>Mail</span><b>' . ($mailMode === 'test' ? 'Test mode (outbox)' : 'SMTP') . '</b></div>'
             . '<div class="kv"><span>SMS</span><b>' . ($smsMode === 'test' ? 'Test mode (logged)' : 'Live provider') . '</b></div>'
+            . '<div class="kv"><span>WhatsApp</span><b>' . ($waMode === 'test' ? 'Test mode (logged)' : ($waMode === 'live' ? 'Live (codes by WhatsApp)' : 'Off')) . '</b></div>'
             . '<p class="muted">The system never claims a live payment works without credentials.</p></div>';
         $out .= '<div class="card"><h2>Errors and logs</h2>';
         if ($logs === []) {

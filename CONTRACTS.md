@@ -72,9 +72,15 @@ dashes anywhere in user facing copy or docs.
   `Sms::sendWalletCode($phone, $code)`. Test mode logs to the outbox table
   (channel sms) and `storage/outbox/`; live mode posts to the configured
   provider endpoint and returns false when no provider or API key is set.
+- `GTS\Lib\WhatsApp::send($phone, $message)`,
+  `WhatsApp::sendAuthCode($phone, $code)`. Test mode logs to the outbox table
+  (channel whatsapp) and `storage/outbox/`; live mode posts an approved
+  Authentication template to the WhatsApp Cloud API and returns false when
+  no phone number id, token or template is set. Authentication messages are
+  charged per delivered message on Meta's rate card, they are not free.
 - `GTS\Lib\PhoneCodes::normalize($phone)`, `PhoneCodes::valid($phone)`,
   `PhoneCodes::requestCode($phone, $purpose = 'wallet')` returns
-  `['ok','message']` and sends the code by SMS, `PhoneCodes::verifyCode($phone,
+  `['ok','message']` and sends the code by WhatsApp, `PhoneCodes::verifyCode($phone,
   $code, $purpose = 'wallet')` returns bool. Codes are 6 digits, expire after
   60 seconds, work once, are stored as an HMAC with the server secret, at most
   3 per phone per hour, 5 wrong guesses cancels the code. Table `phone_codes`.
@@ -203,7 +209,7 @@ dashes anywhere in user facing copy or docs.
   radios), ticket issued screen (shows the ticket at once), My Tickets
   (guest wallet keyed by phone: checkout unlocks it at once on the same
   device; on another device Find my tickets sits at the very top with a
-  phone field, a one time code by SMS loads the tickets; no account, no
+  phone field, a one time code by WhatsApp loads the tickets; no account, no
   password; sample ticket before buying, real tickets after,
   transfer, refund, resale, waitlist, season pass), offline wallet note.
   Bottom nav with Home, Events, Buy Tickets, My Ticket. Hub tiles carry
@@ -293,6 +299,6 @@ dashes anywhere in user facing copy or docs.
   sign in to the panel). Steps: subdomain or folder, database and user,
   file upload, config values, installer run, smoke check, handover to
   the Ministry. Lists credentials still needed from elsewhere (MoMo API
-  keys, SMTP details, SMS provider).
+  keys, SMTP details, SMS provider, WhatsApp Cloud API details).
 - `README.md`: what the system is, how to run it locally, how to test.
 - `.gitignore`: `config/config.php`, `storage/`, `*.sqlite`, `.DS_Store`.

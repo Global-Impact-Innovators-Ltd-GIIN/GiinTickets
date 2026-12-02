@@ -240,7 +240,7 @@ editable in the venue manager (Ministry admin and platform owner venue setup).
   clearing the browser, Find my tickets sits at the very top of My Tickets,
   visible even when the wallet is empty, with a choice of phone number or
   email right there: the buyer picks one, enters it, gets a one time code
-  by SMS or by email, and the code loads the tickets into the wallet. No
+  by WhatsApp or by email, and the code loads the tickets into the wallet. No
   password, no account. The phone number or the email is the key to the
   wallet. Codes live in `phone_codes` (`src/Lib/PhoneCodes.php`) and
   `email_codes` (`src/Lib/EmailCodes.php`): 6 digits, 60 second expiry,

@@ -379,7 +379,7 @@ try {
     gts_step('seal code check', false, $e->getMessage());
 }
 
-// 11c. Guest wallet: ticket SMS on payment, phone is the key, one time code.
+// 11c. Guest wallet: ticket SMS on payment, phone is the key, one time code by WhatsApp.
 try {
     $buyerPhone = '0770000000';
     $smsRow = Database::fetch(
@@ -390,7 +390,7 @@ try {
     $byPhone = Tickets::ordersForPhone($buyerPhone);
     $req = PhoneCodes::requestCode($buyerPhone);
     $codeRow = Database::fetch(
-        "SELECT * FROM outbox WHERE channel = 'sms' AND recipient = ? AND body LIKE '%code is%' ORDER BY id DESC LIMIT 1",
+        "SELECT * FROM outbox WHERE channel = 'whatsapp' AND recipient = ? AND body LIKE '%code is%' ORDER BY id DESC LIMIT 1",
         [$buyerPhone]
     );
     preg_match('/code is (\d{6})/', (string) ($codeRow['body'] ?? ''), $m);
@@ -959,7 +959,7 @@ if ($pid > 0) {
 gts_step('per verifier counts live', $verifierLiveOk, $verifierLiveDetail);
 
 // 27. Platform settings: defaults, round trip, validation.
-// 13 groups, 47 settings, every default as designed. A saved value reads
+// 14 groups, 54 settings, every default as designed. A saved value reads
 // back, restoring the default reads back too, and bad values are refused.
 try {
     $defs = PlatformSettings::definitions();
@@ -967,7 +967,7 @@ try {
     foreach ($defs as $g) {
         $keyCount += count($g['keys']);
     }
-    $defaultsOk = count($defs) === 13 && $keyCount === 47
+    $defaultsOk = count($defs) === 14 && $keyCount === 54
         && PlatformSettings::get('platform_name') === 'GIIN Tickets'
         && PlatformSettings::get('theme_default') === 'light'
         && PlatformSettings::get('default_hold_minutes') === '10'
@@ -985,7 +985,7 @@ try {
     [$okLow] = PlatformSettings::validate('session_timeout_minutes', '2', true);
     [$okGood] = PlatformSettings::validate('session_timeout_minutes', '30', true);
     $validOk = $okBad === false && $okBlank === false && $okLow === false && $okGood === true;
-    gts_step('platform settings defaults and round trip', $defaultsOk && $roundTrip && $restored && $validOk, '13 groups, 47 settings, defaults as designed, bad values refused');
+    gts_step('platform settings defaults and round trip', $defaultsOk && $roundTrip && $restored && $validOk, '14 groups, 54 settings, defaults as designed, bad values refused');
 } catch (\Throwable $e) {
     gts_step('platform settings defaults and round trip', false, $e->getMessage());
 }
@@ -1296,7 +1296,7 @@ if (!file_exists($platformFile) || !file_exists($consoleFile)) {
         $finalHtml = trim((string) shell_exec('curl -s -b ' . escapeshellarg($jar) . ' --max-time 5 ' . escapeshellarg('http://127.0.0.1:' . $port . '/platform.php?view=settings')));
         $restoredOk = str_contains($finalHtml, 'value="GIIN Tickets"') && !str_contains($finalHtml, 'value="GIIN Tickets Smoke"');
         $liveOk = $supportOk && $doorOk && $refusedOk && $groupsOk && $noRevenue && $savedOk && $persistOk && $restoredOk;
-        $liveDetail = 'console door refuses organizers, owner signs in at console, 13 groups shown, no revenue on the page, save persisted, original name restored';
+        $liveDetail = 'console door refuses organizers, owner signs in at console, 14 groups shown, no revenue on the page, save persisted, original name restored';
         if (!$supportOk) {
             $liveDetail = 'sign in page does not show the support contact';
         } elseif (!$savedOk) {
@@ -1606,6 +1606,16 @@ gts_step('picker-live-server', $pickerLivePass,
 $jurPdo = new PDO('sqlite:' . GTS_ROOT . '/storage/test.sqlite');
 $jurPdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $jurPdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+// The dev database is a local file, never the live database. On a
+// machine where it was never built, PDO opens an empty file, so the
+// jurisdiction steps below would fail with "no such table: users".
+// Build it here when the users table is missing, so the suite is
+// self contained on any machine, including the live server.
+$jurHasUsers = (int) $jurPdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'")->fetchColumn() > 0;
+if (!$jurHasUsers) {
+    Schema::install($jurPdo, 'sqlite');
+    Seed::run($jurPdo, 'sqlite', true);
+}
 $jurRow = function (string $sql, array $params = []) use ($jurPdo): ?array {
     $st = $jurPdo->prepare($sql);
     $st->execute($params);

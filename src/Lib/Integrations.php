@@ -1,7 +1,7 @@
 <?php
 // GIIN Ticketing System - guided integrations setup.
 // One plain card per integration (MTN Mobile Money, Orange Money, SMS,
-// Email, Webhooks) on the Platform Owner settings page. Each card says in
+// WhatsApp, Email, Webhooks) on the Platform Owner settings page. Each card says in
 // plain words what the service does, shows whether it is off, in test mode
 // or live, and gives numbered steps a person who has never done it can
 // follow, including where each key comes from and what to do after pasting
@@ -16,13 +16,14 @@ namespace GTS\Lib;
 class Integrations
 {
     /** Integration ids, in card order. */
-    public const IDS = ['mtn', 'org', 'sms', 'mail', 'wh'];
+    public const IDS = ['mtn', 'org', 'sms', 'wa', 'mail', 'wh'];
 
     /** Test checkbox key for each integration. Tick it and save to test. */
     public const TEST_KEYS = [
         'int_mtn_test' => 'mtn',
         'int_org_test' => 'org',
         'int_sms_test' => 'sms',
+        'int_wa_test' => 'wa',
         'int_mail_test' => 'mail',
         'int_wh_test' => 'wh',
     ];
@@ -36,6 +37,7 @@ class Integrations
         'int_mtn_env' => 'mtn',
         'int_org_env' => 'org',
         'int_sms_mode' => 'sms',
+        'int_wa_mode' => 'wa',
         'int_mail_mode' => 'mail',
     ];
 
@@ -46,6 +48,7 @@ class Integrations
             'mtn' => 'MTN Mobile Money',
             'org' => 'Orange Money',
             'sms' => 'SMS',
+            'wa' => 'WhatsApp',
             'mail' => 'Email',
             'wh' => 'Webhooks',
             default => $id,
@@ -53,7 +56,7 @@ class Integrations
     }
 
     /**
-     * The five integration groups for PlatformSettings::definitions().
+     * The six integration groups for PlatformSettings::definitions().
      * About text is built live, so the card always shows the current
      * status and the last test result. These groups read stored values
      * directly (PlatformSettings::storedValue), never definitions(), so
@@ -67,7 +70,7 @@ class Integrations
                 'title' => 'MTN Mobile Money',
                 'icon' => 'money',
                 'about' => 'MTN Mobile Money lets buyers pay with their MTN MoMo wallet. ' . self::statusLine('mtn')
-                    . ' Connected so far: ' . $count . ' of 5 integrations are set up.'
+                    . ' Connected so far: ' . $count . ' of 6 integrations are set up.'
                     . ' What it does: when a buyer picks MTN at checkout, the system asks MTN to take the money from the buyer phone.'
                     . ' Steps. 1. Ask the Ministry of Youth and Sports for their MTN Mobile Money business account details, because the keys belong to the Ministry account, not to GIIN.'
                     . ' 2. Open the MTN developer portal at momodeveloper.mtn.com and sign in with the Ministry account.'
@@ -106,7 +109,7 @@ class Integrations
             'int_sms' => [
                 'title' => 'SMS',
                 'icon' => 'check',
-                'about' => 'SMS sends text messages to buyers, for example the one time code to find their tickets. ' . self::statusLine('sms')
+                'about' => 'SMS sends text messages to buyers, for example a short message when their tickets are paid for. The one time code to find their tickets goes by WhatsApp instead, see the WhatsApp card below. ' . self::statusLine('sms')
                     . ' What it does: the system sends a short message to a buyer phone through your SMS provider.'
                     . ' Steps. 1. Pick an SMS provider that works in Rwanda and open an account with them.'
                     . ' 2. Copy the web address the provider gives you for sending a message and paste it in the Send address box below.'
@@ -122,6 +125,30 @@ class Integrations
                     'int_sms_sender' => ['label' => 'Sender name', 'type' => 'text', 'default' => 'GIIN Tickets', 'maxlength' => 50, 'hint' => 'The name buyers see on the message.'],
                     'int_sms_test_phone' => ['label' => 'Test phone', 'type' => 'tel', 'default' => '', 'maxlength' => 50, 'hint' => 'Your own phone number, with country code, for the test message only.'],
                     'int_sms_test' => ['label' => 'Test this connection now', 'type' => 'checkbox', 'default' => '0', 'hint' => 'Tick this and press Save settings. The test sends one short test message to the test phone number only.'],
+                ],
+            ],
+            'int_wa' => [
+                'title' => 'WhatsApp',
+                'icon' => 'check',
+                'about' => 'WhatsApp sends the one time code a buyer needs to find their tickets. ' . self::statusLine('wa')
+                    . ' What it does: when a buyer asks for a code, the system sends it as a WhatsApp message using an approved Authentication template, through the Meta WhatsApp Cloud API. There is no monthly fee for the Cloud API itself, and no provider markup when it is used direct, but Authentication messages are charged per delivered message on Meta rate card, they are not free.'
+                    . ' Steps. 1. Open developers.facebook.com and create or open the Meta app.'
+                    . ' 2. Add the WhatsApp product and connect the business phone number.'
+                    . ' 3. Create an Authentication template with one code placeholder and wait for Meta to approve it.'
+                    . ' 4. Copy the Phone number ID from the WhatsApp app settings and paste it in the Phone number ID box below.'
+                    . ' 5. Copy a permanent access token and paste it in the Access token box below.'
+                    . ' 6. Type the template name and language in their boxes below.'
+                    . ' 7. Type your own WhatsApp number in the Test phone box, tick Test and save.'
+                    . ' 8. When the test passes change Mode to Live.'
+                    . ' Stuck? Check the Phone number ID is the number from the WhatsApp app settings, not the phone number itself, and check the template name matches the approved template exactly, capitals included. ' . self::lastTestLine('wa'),
+                'keys' => [
+                    'int_wa_mode' => ['label' => 'Mode', 'type' => 'select', 'options' => ['off' => 'Off (send nothing)', 'test' => 'Test mode (codes only logged)', 'live' => 'Live (codes sent by WhatsApp)'], 'default' => 'test', 'hint' => 'Test mode until a test passes. Live only after a passed test.'],
+                    'int_wa_phone_number_id' => ['label' => 'Phone number ID', 'type' => 'text', 'default' => '', 'maxlength' => 100, 'hint' => 'From the WhatsApp app settings in Meta for Developers, the Phone number ID of the business number.'],
+                    'int_wa_access_token' => ['label' => 'Access token', 'type' => 'secret', 'format' => 'key', 'default' => '', 'maxlength' => 200, 'hint' => 'A permanent access token from the Meta app. Shown back only as first and last characters.'],
+                    'int_wa_template' => ['label' => 'Template name', 'type' => 'text', 'default' => 'gts_otp', 'maxlength' => 100, 'hint' => 'The approved Authentication template name, for example gts_otp. It must have one code placeholder.'],
+                    'int_wa_language' => ['label' => 'Template language', 'type' => 'text', 'default' => 'en_US', 'maxlength' => 20, 'hint' => 'The template language code, for example en_US.'],
+                    'int_wa_test_phone' => ['label' => 'Test phone', 'type' => 'tel', 'default' => '', 'maxlength' => 50, 'hint' => 'Your own WhatsApp number, with country code. The test itself sends no message.'],
+                    'int_wa_test' => ['label' => 'Test this connection now', 'type' => 'checkbox', 'default' => '0', 'hint' => 'Tick this and press Save settings. The test checks the phone number answers. No message is sent.'],
                 ],
             ],
             'int_mail' => [
@@ -187,6 +214,8 @@ class Integrations
                 && PlatformSettings::secret('int_org_api_key') !== '',
             'sms' => (string) (PlatformSettings::storedValue('int_sms_endpoint') ?? '') !== ''
                 && PlatformSettings::secret('int_sms_api_key') !== '',
+            'wa' => (string) (PlatformSettings::storedValue('int_wa_phone_number_id') ?? '') !== ''
+                && PlatformSettings::secret('int_wa_access_token') !== '',
             'mail' => (string) (PlatformSettings::storedValue('int_mail_host') ?? '') !== ''
                 && (string) (PlatformSettings::storedValue('int_mail_username') ?? '') !== ''
                 && PlatformSettings::secret('int_mail_password') !== '',
@@ -195,7 +224,7 @@ class Integrations
         };
     }
 
-    /** How many of the five integrations are set up. */
+    /** How many of the six integrations are set up. */
     public static function connectedCount(): int
     {
         $n = 0;
@@ -228,6 +257,11 @@ class Integrations
                 'off' => 'Set up, but switched off. No messages are sent.',
                 'live' => 'Live. Messages are sent to real phones.',
                 default => 'Set up in test mode. Messages are logged, not sent.',
+            },
+            'wa' => match ((string) (PlatformSettings::storedValue('int_wa_mode') ?? 'test')) {
+                'off' => 'Set up, but switched off. No codes are sent.',
+                'live' => 'Live. One time codes are sent by WhatsApp.',
+                default => 'Set up in test mode. Codes are logged, not sent.',
             },
             'mail' => match ((string) (PlatformSettings::storedValue('int_mail_mode') ?? 'test')) {
                 'off' => 'Set up, but switched off. No mail is sent.',
@@ -285,6 +319,7 @@ class Integrations
                 'mtn' => self::testMtn(),
                 'org' => self::testOrange(),
                 'sms' => self::testSms(),
+                'wa' => self::testWhatsApp(),
                 'mail' => self::testMail(),
                 'wh' => self::testWebhook(),
                 default => [false, 'Unknown integration.'],
@@ -412,6 +447,48 @@ class Integrations
             return [true, 'SMS test passed. One test message was sent to ' . trim($phone) . '. No ticket was sent.'];
         }
         return [false, 'The SMS provider did not accept the test message (' . trim((string) $http_response_header[0]) . '). Check the Send address and API key and try again.'];
+    }
+
+    /**
+     * WhatsApp test: ask the Cloud API for the phone number itself.
+     * The test sends no message. It passes only when the number answers
+     * with its own id, so a wrong Phone number ID or a bad token fails.
+     */
+    private static function testWhatsApp(): array
+    {
+        $id = (string) (PlatformSettings::storedValue('int_wa_phone_number_id') ?? '');
+        if ($id === '') {
+            return [false, 'WhatsApp is not set up yet. Fill in the Phone number ID box first.'];
+        }
+        $token = PlatformSettings::secret('int_wa_access_token');
+        if ($token === '') {
+            return [false, 'WhatsApp is not set up yet. Fill in the Access token box first.'];
+        }
+        $template = (string) (PlatformSettings::storedValue('int_wa_template') ?? '');
+        if ($template === '') {
+            return [false, 'WhatsApp is not set up yet. Fill in the Template name box first.'];
+        }
+        $url = 'https://graph.facebook.com/v21.0/' . rawurlencode($id);
+        $context = stream_context_create([
+            'http' => [
+                'method' => 'GET',
+                'header' => 'Authorization: Bearer ' . $token . "\r\n",
+                'timeout' => 10,
+                'ignore_errors' => true,
+            ],
+        ]);
+        $result = @file_get_contents($url, false, $context);
+        if ($result === false || !isset($http_response_header[0])) {
+            return [false, 'Could not reach WhatsApp. Check the Phone number ID and Access token and try again.'];
+        }
+        if ((bool) preg_match('/^HTTP\/\S+ 2\d\d/', $http_response_header[0])) {
+            $data = json_decode((string) $result, true);
+            if (is_array($data) && isset($data['id']) && (string) $data['id'] === $id) {
+                return [true, 'WhatsApp test passed. The phone number answers and the token works. No message was sent.'];
+            }
+            return [false, 'WhatsApp answered, but not for this Phone number ID. Check the ID and try again.'];
+        }
+        return [false, 'WhatsApp did not accept the Access token (' . trim((string) $http_response_header[0]) . '). Check the Phone number ID and Access token and try again.'];
     }
 
     /** Email test: sign in to the mail server only. No mail is sent. */
