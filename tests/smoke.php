@@ -2242,6 +2242,86 @@ try {
     gts_step('buy progress, share button, per order limit', false, $e->getMessage());
 }
 
+// 63. Aerial stadium map: the game page shows the real SKD photo with
+// a tappable zone over each stand, live counts, and the credit line.
+// The drawn diagram stays in the page as the fallback.
+try {
+    $savedGet63 = $_GET;
+    $savedWs63 = $_SESSION['gts_ws_id'] ?? null;
+    $savedBuy63 = $_SESSION['gts_buy'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    $_GET['game_id'] = (string) $gameId;
+    unset($_GET['view'], $_GET['side'], $_GET['date'], $_GET['buy'], $_GET['sport']);
+    $gameHtml63 = Buyer::gamePage();
+    $_GET = $savedGet63;
+    if ($savedWs63 === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWs63;
+    }
+    if ($savedBuy63 === null) {
+        unset($_SESSION['gts_buy']);
+    } else {
+        $_SESSION['gts_buy'] = $savedBuy63;
+    }
+    $photoOk = str_contains($gameHtml63, 'skd-aerial.jpg')
+        && str_contains($gameHtml63, 'NORTH')
+        && str_contains($gameHtml63, 'page=side')
+        && str_contains($gameHtml63, 'zone-avail')
+        && str_contains($gameHtml63, 'Live:')
+        && str_contains($gameHtml63, 'Esri, Maxar')
+        && str_contains($gameHtml63, 'stadium-fallback');
+    gts_step('aerial stadium map with live zones', $photoOk, 'photo, four zones, live counts, credit line, diagram fallback');
+} catch (\Throwable $e) {
+    gts_step('aerial stadium map with live zones', false, $e->getMessage());
+}
+
+// 64. Availability endpoint: the live server returns per side live
+// counts for a published game in the picked workspace, and a 404 for
+// a game that is not there.
+$availLive = [];
+$availPort = 18095;
+$availDocRoot = __DIR__ . '/../public';
+$availJar = tempnam(sys_get_temp_dir(), 'gts-avail-jar');
+$availEnv = getenv();
+if (!is_array($availEnv)) {
+    $availEnv = [];
+}
+$availEnv['GTS_CONFIG_FILE'] = $configPath;
+$availServer = proc_open(
+    [PHP_BINARY, '-S', '127.0.0.1:' . $availPort, '-t', $availDocRoot],
+    [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+    $availPipes,
+    null,
+    $availEnv
+);
+if (is_resource($availServer)) {
+    try {
+        usleep(700000);
+        $availPicker = trim((string) shell_exec('curl -s --max-time 10 -c ' . escapeshellarg($availJar) . ' -b ' . escapeshellarg($availJar) . ' "http://127.0.0.1:' . $availPort . '/index.php?page=picker" 2>/dev/null'));
+        preg_match_all('/page=pick(?:&amp;|&)ws=(\d+)/', $availPicker, $availWsMatches);
+        $availWsIds = array_map('intval', $availWsMatches[1] ?? []);
+        $availMinistryId = $availWsIds[0] ?? 0;
+        shell_exec('curl -s --max-time 10 -c ' . escapeshellarg($availJar) . ' -b ' . escapeshellarg($availJar) . ' -L "http://127.0.0.1:' . $availPort . '/index.php?page=pick&ws=' . $availMinistryId . '" -o /dev/null 2>/dev/null');
+        $availBody = trim((string) shell_exec('curl -s --max-time 10 -b ' . escapeshellarg($availJar) . ' "http://127.0.0.1:' . $availPort . '/index.php?page=availability&game_id=' . $gameId . '" 2>/dev/null'));
+        $availData = json_decode($availBody, true);
+        $availMissing = trim((string) shell_exec('curl -s --max-time 10 -b ' . escapeshellarg($availJar) . ' "http://127.0.0.1:' . $availPort . '/index.php?page=availability&game_id=999999" 2>/dev/null'));
+        $availLive = [
+            'json' => is_array($availData) && isset($availData['sides']['north'], $availData['sides']['east'], $availData['sides']['south'], $availData['sides']['west']),
+            'counts' => is_array($availData) && ($availData['total_available'] ?? 0) > 0 && (int) ($availData['sides']['north']['available'] ?? -1) >= 0,
+            'missing' => str_contains($availMissing, 'Game not found'),
+        ];
+    } catch (Throwable $availE) {
+        $availLive = ['error' => $availE->getMessage()];
+    } finally {
+        proc_terminate($availServer);
+        proc_close($availServer);
+        @unlink($availJar);
+    }
+}
+$availPass = !empty($availLive) && count(array_filter($availLive)) === count($availLive);
+gts_step('availability endpoint live counts', $availPass, 'four sides with live counts, total above zero, unknown game is a 404');
+
 foreach ($results as $line) {
     echo $line . "\n";
 }

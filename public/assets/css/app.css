@@ -273,6 +273,21 @@ p { margin: 8px 0; }
 .stadium a:hover .side-zone, .stadium a:focus .side-zone { stroke-width: 4; }
 .map-note { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
 
+/* Aerial stadium map: the real SKD from above, with a tappable zone
+   over each stand. The photo fills the frame, the SVG sits on top of
+   it, and the zone labels are dark pills so they read over the photo. */
+.stadium-photo { position: relative; border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); }
+.stadium-photo img { display: block; width: 100%; height: auto; }
+.stadium-photo svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stadium-photo a { cursor: pointer; }
+.zone-poly { fill: rgba(11, 42, 107, 0.16); stroke: rgba(255, 255, 255, 0.9); stroke-width: 2; }
+.zone-poly-vip { fill: rgba(191, 10, 48, 0.20); }
+.stadium-photo a:hover .zone-poly, .stadium-photo a:focus .zone-poly { fill: rgba(11, 42, 107, 0.38); stroke-width: 3; }
+.zone-label text { font-family: inherit; }
+.live-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--seat-avail); margin-right: 4px; }
+.map-credit { font-size: 11px; color: var(--muted); margin-top: 4px; }
+#stadium-fallback[hidden] { display: none; }
+
 /* Seat map */
 .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 14px; margin: 10px 0; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }

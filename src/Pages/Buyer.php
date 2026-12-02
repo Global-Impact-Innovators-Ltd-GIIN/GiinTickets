@@ -370,6 +370,9 @@ class Buyer
         if ($page === 'rotating') {
             self::rotatingJson();
         }
+        if ($page === 'availability') {
+            self::availabilityJson();
+        }
         // No workspace picked yet: the fan must pick one first, except
         // on the splash, the picker and the pick action itself. The
         // rotating code endpoint needs no workspace either.
@@ -914,13 +917,135 @@ class Buyer
         return $cards;
     }
 
-    /** Stadium map for a game: tap a side, then tap a gate on that side.
-     * A proper stadium diagram: green pitch with white markings in the
-     * middle, one stand band per side with room for every line of text,
-     * the SKD badge in the centre circle, and the scoreboard strip at
-     * the west end of the pitch. No text is wider than its band and no
-     * two labels share the same space. */
+    /**
+     * Stadium map for a game: the real SKD from above, with a tappable
+     * zone over each stand and live seat counts that refresh in place.
+     * The aerial photo is the Esri and Maxar satellite view of the real
+     * stadium, north up, cropped to the bowl. If the photo cannot load,
+     * the drawn diagram below it takes over instead.
+     */
     private static function stadiumMapHtml(array $game, array $summary): string
+    {
+        $bySide = [];
+        foreach ($summary as $row) {
+            $side = (string) ($row['gate']['side'] ?? '');
+            if (!isset($bySide[$side])) {
+                $bySide[$side] = ['gates' => [], 'seats' => 0, 'available' => 0];
+            }
+            $bySide[$side]['gates'][] = (int) $row['gate']['gate_number'];
+            $bySide[$side]['seats'] += (int) $row['total'];
+            $bySide[$side]['available'] += (int) $row['available'];
+        }
+        $sides = self::stadiumSides();
+        $gateRange = function (string $side) use ($bySide): string {
+            $gates = $bySide[$side]['gates'] ?? [];
+            sort($gates);
+            return $gates === [] ? 'No gates' : 'Gates ' . $gates[0] . ' to ' . $gates[count($gates) - 1];
+        };
+        // Fixed geometry for the 480 by 520 aerial crop, north up. Each
+        // path is a ring sector over one stand: outer arc, inner arc back.
+        $paths = [
+            'north' => 'M 121.9 110.0 A 160 222 0 0 1 348.1 110.0 L 323.4 138.3 A 125 182 0 0 0 146.6 138.3 Z',
+            'east' => 'M 348.1 110.0 A 160 222 0 0 1 348.1 424.0 L 323.4 395.7 A 125 182 0 0 0 323.4 138.3 Z',
+            'south' => 'M 348.1 424.0 A 160 222 0 0 1 121.9 424.0 L 146.6 395.7 A 125 182 0 0 0 323.4 395.7 Z',
+            'west' => 'M 121.9 424.0 A 160 222 0 0 1 121.9 110.0 L 146.6 138.3 A 125 182 0 0 0 146.6 395.7 Z',
+        ];
+        // Label pill centres: middle of each stand band.
+        $labels = [
+            'north' => [235, 65],
+            'east' => [378, 267],
+            'south' => [235, 469],
+            'west' => [92, 267],
+        ];
+        $zone = function (string $side) use ($game, $bySide, $sides, $gateRange, $paths, $labels): string {
+            $info = $bySide[$side] ?? ['gates' => [], 'seats' => 0, 'available' => 0];
+            $label = $sides[$side]['label'] . ' - ' . $sides[$side]['stands'] . ($sides[$side]['note'] !== '' ? ', ' . $sides[$side]['note'] : '');
+            $avail = (int) $info['available'];
+            $availText = $avail > 0 ? number_format($avail) . ' left' : 'Sold out';
+            [$lx, $ly] = $labels[$side];
+            $pill = $side === 'north' ? 'rgba(191,10,48,0.93)' : 'rgba(11,42,107,0.93)';
+            $polyClass = $side === 'north' ? 'zone-poly zone-poly-vip' : 'zone-poly';
+            // Fill and stroke live on the path itself, not only in the
+            // stylesheet, so the zones stay translucent even if the CSS
+            // file fails to load. The stylesheet only deepens them.
+            $polyFill = $side === 'north' ? 'rgba(191,10,48,0.20)' : 'rgba(11,42,107,0.16)';
+            return '<a class="zone-link" href="index.php?page=side&amp;game_id=' . (int) $game['id'] . '&amp;side=' . $side . '"><title>' . Helpers::esc($label) . ', ' . Helpers::esc($gateRange($side)) . ', ' . number_format((int) $info['seats']) . ' seats</title>'
+                . '<path class="' . $polyClass . '" d="' . $paths[$side] . '" fill="' . $polyFill . '" stroke="rgba(255,255,255,0.9)" stroke-width="2"/>'
+                . '<g class="zone-label"><rect x="' . ($lx - 58) . '" y="' . ($ly - 27) . '" width="116" height="54" rx="9" fill="' . $pill . '"/>'
+                . '<text x="' . $lx . '" y="' . ($ly - 12) . '" text-anchor="middle" font-size="13" font-weight="800" fill="#ffffff">' . Helpers::esc(strtoupper($sides[$side]['label'])) . '</text>'
+                . '<text x="' . $lx . '" y="' . ($ly + 4) . '" text-anchor="middle" font-size="10" fill="#ffffff">' . Helpers::esc($gateRange($side)) . '</text>'
+                . '<text class="zone-avail" data-side="' . $side . '" x="' . $lx . '" y="' . ($ly + 18) . '" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">' . Helpers::esc($availText) . '</text></g>'
+                . '</a>';
+        };
+        $total = 0;
+        foreach ($bySide as $info) {
+            $total += (int) $info['available'];
+        }
+        $photo = '<div class="stadium-photo" data-game-id="' . (int) $game['id'] . '">'
+            . '<img src="public/assets/img/skd-aerial.jpg" alt="Aerial view of SKD Sports Complex" onerror="var p=this.closest(\'.stadium-photo\');if(p){p.style.display=\'none\';var f=document.getElementById(\'stadium-fallback\');if(f){f.hidden=false;}}">'
+            . '<svg viewBox="0 0 480 520" role="img" aria-label="Aerial map of SKD Sports Complex, tap a side to see its gates">'
+            . $zone('north') . $zone('east') . $zone('south') . $zone('west')
+            . '</svg></div>'
+            . '<div id="stadium-fallback" hidden>' . self::stadiumMapDiagramHtml($game, $summary) . '</div>'
+            . '<p class="map-note"><span class="live-dot" aria-hidden="true"></span> Live: <span class="map-total" data-total>' . number_format($total) . ' tickets left</span>. Tap a side to see its gates. The scoreboard is at the west end.</p>'
+            . '<p class="map-credit">Aerial imagery: Esri, Maxar, Earthstar Geographics.</p>'
+            . self::mapLiveScript((int) $game['id']);
+        return $photo;
+    }
+
+    /** Live seat counts for one game as JSON, polled by the aerial map
+     * every 30 seconds. Public sales figures only, the same numbers the
+     * page already shows. The game must be published in the workspace
+     * the fan picked, anything else is a 404. */
+    private static function availabilityJson(): void
+    {
+        header('Content-Type: application/json');
+        $gameId = Helpers::getInt('game_id', 0);
+        $game = $gameId > 0 ? self::gameRow($gameId) : null;
+        if ($game === null || (int) $game['workspace_id'] !== self::chosenWorkspaceId() || $game['status'] !== 'published') {
+            http_response_code(404);
+            echo json_encode(['error' => 'Game not found.']);
+            exit;
+        }
+        $summary = Seats::gateSummary($gameId);
+        $sides = [];
+        $total = 0;
+        foreach ($summary as $row) {
+            $side = (string) ($row['gate']['side'] ?? '');
+            if (!isset($sides[$side])) {
+                $sides[$side] = ['available' => 0, 'seats' => 0, 'gates' => []];
+            }
+            $sides[$side]['gates'][] = (int) $row['gate']['gate_number'];
+            $sides[$side]['seats'] += (int) $row['total'];
+            $sides[$side]['available'] += (int) $row['available'];
+            $total += (int) $row['available'];
+        }
+        foreach ($sides as &$s) {
+            sort($s['gates']);
+        }
+        echo json_encode(['game_id' => $gameId, 'sides' => $sides, 'total_available' => $total]);
+        exit;
+    }
+
+    /** Poll the availability endpoint and refresh the live counts on
+     * the aerial map in place, no reload. A failed poll leaves the
+     * server rendered numbers alone. */
+    private static function mapLiveScript(int $gameId): string
+    {
+        return '<script>(function(){var box=document.querySelector(".stadium-photo");if(!box){return;}'
+            . 'function fmt(n){return n.toLocaleString("en-US");}'
+            . 'function refresh(){fetch("index.php?page=availability&game_id=' . $gameId . '").then(function(r){return r.json();}).then(function(d){'
+            . 'if(!d||!d.sides){return;}'
+            . 'Object.keys(d.sides).forEach(function(side){var el=document.querySelector(\'.zone-avail[data-side="\'+side+\'"]\');if(!el){return;}var a=parseInt(d.sides[side].available,10)||0;el.textContent=a>0?fmt(a)+" left":"Sold out";});'
+            . 'var t=document.querySelector(".map-total");if(t){t.textContent=fmt(d.total_available)+" tickets left";}'
+            . '}).catch(function(){});}'
+            . 'setInterval(refresh,30000);})();</script>';
+    }
+
+    /** Fallback diagram when the aerial photo cannot load: the drawn
+     * stadium, green pitch with white markings, one band per side.
+     * The shared note lives with the photo map, not here. */
+    private static function stadiumMapDiagramHtml(array $game, array $summary): string
     {
         $bySide = [];
         foreach ($summary as $row) {
@@ -984,8 +1109,7 @@ class Buyer
             . '<text x="200" y="180" text-anchor="middle" font-size="13" font-weight="800" fill="#0b2a6b">SKD</text>'
             . '<text x="200" y="216" text-anchor="middle" font-size="10.5" fill="#ffffff">Sports Complex</text>'
             . $north . $south . $west . $east
-            . '</svg></div>'
-            . '<p class="map-note">Tap a side to see its gates. The scoreboard is at the west end.</p>';
+            . '</svg></div>';
         return $svg;
     }
 
