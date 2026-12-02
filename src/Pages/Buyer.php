@@ -914,7 +914,12 @@ class Buyer
         return $cards;
     }
 
-    /** Stadium map for a game: tap a side, then tap a gate on that side. */
+    /** Stadium map for a game: tap a side, then tap a gate on that side.
+     * A proper stadium diagram: green pitch with white markings in the
+     * middle, one stand band per side with room for every line of text,
+     * the SKD badge in the centre circle, and the scoreboard strip at
+     * the west end of the pitch. No text is wider than its band and no
+     * two labels share the same space. */
     private static function stadiumMapHtml(array $game, array $summary): string
     {
         $bySide = [];
@@ -928,41 +933,56 @@ class Buyer
             $bySide[$side]['available'] += (int) $row['available'];
         }
         $sides = self::stadiumSides();
-        // One zone per side. North and south zones read across; west and
-        // east zones are narrow, so their text runs down the side.
-        $zone = function (string $side, string $rect, string $texts) use ($game, $bySide, $sides): string {
-            $info = $bySide[$side] ?? ['gates' => [], 'seats' => 0, 'available' => 0];
-            $gates = $info['gates'];
+        $gateRange = function (string $side) use ($bySide): string {
+            $gates = $bySide[$side]['gates'] ?? [];
             sort($gates);
-            $gateText = $gates === [] ? 'No gates' : 'Gates ' . $gates[0] . ' to ' . $gates[count($gates) - 1];
+            return $gates === [] ? 'No gates' : 'Gates ' . $gates[0] . ' to ' . $gates[count($gates) - 1];
+        };
+        $seatsText = function (string $side) use ($bySide): string {
+            return number_format((int) ($bySide[$side]['seats'] ?? 0)) . ' seats';
+        };
+        // One zone per side. North and south read across in three short
+        // lines; west and east are narrow, so their three lines run down
+        // the side, each line offset so none covers another.
+        $zone = function (string $side, string $rect, string $texts) use ($game, $bySide, $sides, $gateRange, $seatsText): string {
+            $label = $sides[$side]['label'] . ' - ' . $sides[$side]['stands'] . ($sides[$side]['note'] !== '' ? ', ' . $sides[$side]['note'] : '');
             $fill = $side === 'north' ? '#fde8ec' : '#e8eefc';
             $stroke = $side === 'north' ? '#bf0a30' : '#0b2a6b';
-            $label = $sides[$side]['label'] . ' - ' . $sides[$side]['stands'] . ($sides[$side]['note'] !== '' ? ', ' . $sides[$side]['note'] : '');
-            return '<a href="index.php?page=side&amp;game_id=' . (int) $game['id'] . '&amp;side=' . $side . '"><title>' . Helpers::esc($label) . ', ' . Helpers::esc($gateText) . ', ' . number_format($info['seats']) . ' seats</title>'
-                . '<rect class="side-zone" ' . $rect . ' fill="' . $fill . '" stroke="' . $stroke . '" stroke-width="2" rx="8"/>'
+            return '<a href="index.php?page=side&amp;game_id=' . (int) $game['id'] . '&amp;side=' . $side . '"><title>' . Helpers::esc($label) . ', ' . Helpers::esc($gateRange($side)) . ', ' . Helpers::esc($seatsText($side)) . '</title>'
+                . '<rect class="side-zone" ' . $rect . ' fill="' . $fill . '" stroke="' . $stroke . '" stroke-width="2" rx="10"/>'
                 . $texts
                 . '</a>';
         };
-        $north = $zone('north', 'x="60" y="8" width="280" height="40"',
-            '<text x="200" y="26" text-anchor="middle" font-size="15" font-weight="800" fill="#bf0a30">NORTH</text>'
-            . '<text x="200" y="41" text-anchor="middle" font-size="11.5" fill="#1a1a1a">VIP Stand and Grandstand, Gates 12 to 15, ' . number_format($bySide['north']['seats'] ?? 0) . ' seats</text>');
-        $south = $zone('south', 'x="60" y="252" width="280" height="40"',
-            '<text x="200" y="270" text-anchor="middle" font-size="15" font-weight="800" fill="#0b2a6b">SOUTH</text>'
-            . '<text x="200" y="285" text-anchor="middle" font-size="11.5" fill="#1a1a1a">Around the Field, Gates 16 to 19, ' . number_format($bySide['south']['seats'] ?? 0) . ' seats</text>');
-        $west = $zone('west', 'x="8" y="58" width="44" height="184"',
-            '<text x="30" y="150" text-anchor="middle" font-size="15" font-weight="800" fill="#0b2a6b" transform="rotate(-90 30 150)">WEST</text>'
-            . '<text x="30" y="150" text-anchor="middle" font-size="10.5" fill="#1a1a1a" transform="rotate(-90 30 150)" dy="16">Gates 1 to 6</text>');
-        $east = $zone('east', 'x="348" y="58" width="44" height="184"',
-            '<text x="370" y="150" text-anchor="middle" font-size="15" font-weight="800" fill="#0b2a6b" transform="rotate(90 370 150)">EAST</text>'
-            . '<text x="370" y="150" text-anchor="middle" font-size="10.5" fill="#1a1a1a" transform="rotate(90 370 150)" dy="16">Gates 7 to 11</text>');
-        $svg = '<div class="stadium"><svg viewBox="0 0 400 300" role="img" aria-label="Stadium map, tap a side to see its gates">'
-            . '<rect x="60" y="58" width="280" height="184" fill="#ffffff" stroke="#0b2a6b" stroke-width="2" rx="8"/>'
-            . '<rect x="160" y="110" width="80" height="80" fill="none" stroke="#0b2a6b" stroke-width="1.5"/>'
-            . '<circle cx="200" cy="150" r="16" fill="none" stroke="#0b2a6b" stroke-width="1.5"/>'
-            . '<text x="200" y="150" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2a6b">SKD</text>'
-            . '<text x="200" y="166" text-anchor="middle" font-size="10.5" fill="#5e6066">Sports Complex</text>'
-            . '<rect x="14" y="138" width="26" height="24" fill="#bf0a30" rx="3"/>'
-            . '<text x="27" y="154" text-anchor="middle" font-size="8.5" font-weight="800" fill="#ffffff">TV</text>'
+        $north = $zone('north', 'x="64" y="8" width="272" height="58"',
+            '<text x="200" y="28" text-anchor="middle" font-size="15" font-weight="800" fill="#bf0a30">NORTH</text>'
+            . '<text x="200" y="45" text-anchor="middle" font-size="11.5" fill="#1a1a1a">VIP Stand and Grandstand</text>'
+            . '<text x="200" y="60" text-anchor="middle" font-size="10.5" fill="#5e6066">' . Helpers::esc($gateRange('north')) . ' - ' . Helpers::esc($seatsText('north')) . '</text>');
+        $south = $zone('south', 'x="64" y="284" width="272" height="58"',
+            '<text x="200" y="304" text-anchor="middle" font-size="15" font-weight="800" fill="#0b2a6b">SOUTH</text>'
+            . '<text x="200" y="321" text-anchor="middle" font-size="11.5" fill="#1a1a1a">Around the Field</text>'
+            . '<text x="200" y="336" text-anchor="middle" font-size="10.5" fill="#5e6066">' . Helpers::esc($gateRange('south')) . ' - ' . Helpers::esc($seatsText('south')) . '</text>');
+        $west = $zone('west', 'x="8" y="76" width="48" height="198"',
+            '<text x="32" y="175" text-anchor="middle" font-size="10.5" fill="#5e6066" transform="rotate(-90 32 175)" dy="-16">' . Helpers::esc($gateRange('west')) . '</text>'
+            . '<text x="32" y="175" text-anchor="middle" font-size="15" font-weight="800" fill="#0b2a6b" transform="rotate(-90 32 175)">WEST</text>'
+            . '<text x="32" y="175" text-anchor="middle" font-size="10.5" fill="#5e6066" transform="rotate(-90 32 175)" dy="16">' . Helpers::esc($seatsText('west')) . '</text>');
+        $east = $zone('east', 'x="344" y="76" width="48" height="198"',
+            '<text x="368" y="175" text-anchor="middle" font-size="10.5" fill="#5e6066" transform="rotate(90 368 175)" dy="-16">' . Helpers::esc($gateRange('east')) . '</text>'
+            . '<text x="368" y="175" text-anchor="middle" font-size="15" font-weight="800" fill="#0b2a6b" transform="rotate(90 368 175)">EAST</text>'
+            . '<text x="368" y="175" text-anchor="middle" font-size="10.5" fill="#5e6066" transform="rotate(90 368 175)" dy="16">' . Helpers::esc($seatsText('east')) . '</text>');
+        $svg = '<div class="stadium"><svg viewBox="0 0 400 350" role="img" aria-label="Stadium map, tap a side to see its gates">'
+            . '<rect x="64" y="76" width="272" height="198" fill="#2e9e4f" stroke="#0b2a6b" stroke-width="2" rx="10"/>'
+            . '<g fill="none" stroke="#ffffff" stroke-width="1.5" opacity="0.9">'
+            . '<rect x="80" y="86" width="240" height="178" rx="4"/>'
+            . '<line x1="200" y1="86" x2="200" y2="264"/>'
+            . '<rect x="80" y="135" width="26" height="80"/>'
+            . '<rect x="294" y="135" width="26" height="80"/>'
+            . '<circle cx="200" cy="175" r="30"/>'
+            . '</g>'
+            . '<rect x="64" y="148" width="14" height="54" fill="#081f4d" rx="3"/>'
+            . '<text x="71" y="175" text-anchor="middle" font-size="8" font-weight="700" fill="#ffffff" transform="rotate(-90 71 175)">SCOREBOARD</text>'
+            . '<circle cx="200" cy="175" r="24" fill="#ffffff" stroke="#0b2a6b" stroke-width="1.5"/>'
+            . '<text x="200" y="180" text-anchor="middle" font-size="13" font-weight="800" fill="#0b2a6b">SKD</text>'
+            . '<text x="200" y="216" text-anchor="middle" font-size="10.5" fill="#ffffff">Sports Complex</text>'
             . $north . $south . $west . $east
             . '</svg></div>'
             . '<p class="map-note">Tap a side to see its gates. The scoreboard is at the west end.</p>';
