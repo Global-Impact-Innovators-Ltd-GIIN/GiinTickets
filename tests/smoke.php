@@ -2268,7 +2268,8 @@ try {
         && str_contains($gameHtml63, 'NORTH')
         && str_contains($gameHtml63, 'page=side')
         && str_contains($gameHtml63, 'zone-avail')
-        && str_contains($gameHtml63, 'Live:')
+        && str_contains($gameHtml63, 'Live availability')
+        && str_contains($gameHtml63, 'map-legend')
         && str_contains($gameHtml63, 'Esri, Maxar')
         && str_contains($gameHtml63, 'stadium-fallback');
     gts_step('aerial stadium map with live zones', $photoOk, 'photo, four zones, live counts, credit line, diagram fallback');

@@ -276,16 +276,25 @@ p { margin: 8px 0; }
 /* Aerial stadium map: the real SKD from above, with a tappable zone
    over each stand. The photo fills the frame, the SVG sits on top of
    it, and the zone labels are dark pills so they read over the photo. */
-.stadium-photo { position: relative; border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); }
+.stadium-map { border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); background: var(--surface); }
+.map-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; background: var(--blue); color: #fff; font-weight: 700; font-size: 14px; }
+.map-live-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; background: rgba(255, 255, 255, 0.16); border-radius: 999px; padding: 4px 9px; white-space: nowrap; }
+.stadium-photo { position: relative; overflow: hidden; }
 .stadium-photo img { display: block; width: 100%; height: auto; }
 .stadium-photo svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .stadium-photo a { cursor: pointer; }
-.zone-poly { fill: rgba(11, 42, 107, 0.16); stroke: rgba(255, 255, 255, 0.9); stroke-width: 2; }
-.zone-poly-vip { fill: rgba(191, 10, 48, 0.20); }
+.zone-poly { fill: rgba(11, 42, 107, 0.20); stroke: rgba(255, 255, 255, 0.9); stroke-width: 2; }
+.zone-poly-vip { fill: rgba(191, 10, 48, 0.26); }
 .stadium-photo a:hover .zone-poly, .stadium-photo a:focus .zone-poly { fill: rgba(11, 42, 107, 0.38); stroke-width: 3; }
 .zone-label text { font-family: inherit; }
-.live-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--seat-avail); margin-right: 4px; }
-.map-credit { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.live-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--seat-avail); margin-right: 4px; animation: live-pulse 1.6s infinite; }
+@keyframes live-pulse { 0% { box-shadow: 0 0 0 0 rgba(46, 158, 79, 0.55); } 70% { box-shadow: 0 0 0 7px rgba(46, 158, 79, 0); } 100% { box-shadow: 0 0 0 0 rgba(46, 158, 79, 0); } }
+.stadium-map .map-note { padding: 0 12px; }
+.map-legend { font-size: 12px; color: var(--muted); margin-top: 8px; padding: 0 12px; display: flex; gap: 14px; flex-wrap: wrap; }
+.legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
+.legend-vip { background: var(--red); }
+.legend-std { background: var(--blue); }
+.map-credit { font-size: 11px; color: var(--muted); margin-top: 4px; padding: 0 12px 12px; }
 #stadium-fallback[hidden] { display: none; }
 
 /* Seat map */

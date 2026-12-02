@@ -968,10 +968,10 @@ class Buyer
             // Fill and stroke live on the path itself, not only in the
             // stylesheet, so the zones stay translucent even if the CSS
             // file fails to load. The stylesheet only deepens them.
-            $polyFill = $side === 'north' ? 'rgba(191,10,48,0.20)' : 'rgba(11,42,107,0.16)';
+            $polyFill = $side === 'north' ? 'rgba(191,10,48,0.26)' : 'rgba(11,42,107,0.20)';
             return '<a class="zone-link" href="index.php?page=side&amp;game_id=' . (int) $game['id'] . '&amp;side=' . $side . '"><title>' . Helpers::esc($label) . ', ' . Helpers::esc($gateRange($side)) . ', ' . number_format((int) $info['seats']) . ' seats</title>'
                 . '<path class="' . $polyClass . '" d="' . $paths[$side] . '" fill="' . $polyFill . '" stroke="rgba(255,255,255,0.9)" stroke-width="2"/>'
-                . '<g class="zone-label"><rect x="' . ($lx - 58) . '" y="' . ($ly - 27) . '" width="116" height="54" rx="9" fill="' . $pill . '"/>'
+                . '<g class="zone-label"><rect x="' . ($lx - 58) . '" y="' . ($ly - 27) . '" width="116" height="54" rx="9" fill="' . $pill . '" stroke="rgba(255,255,255,0.65)" stroke-width="1"/>'
                 . '<text x="' . $lx . '" y="' . ($ly - 12) . '" text-anchor="middle" font-size="13" font-weight="800" fill="#ffffff">' . Helpers::esc(strtoupper($sides[$side]['label'])) . '</text>'
                 . '<text x="' . $lx . '" y="' . ($ly + 4) . '" text-anchor="middle" font-size="10" fill="#ffffff">' . Helpers::esc($gateRange($side)) . '</text>'
                 . '<text class="zone-avail" data-side="' . $side . '" x="' . $lx . '" y="' . ($ly + 18) . '" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">' . Helpers::esc($availText) . '</text></g>'
@@ -981,15 +981,19 @@ class Buyer
         foreach ($bySide as $info) {
             $total += (int) $info['available'];
         }
-        $photo = '<div class="stadium-photo" data-game-id="' . (int) $game['id'] . '">'
+        $photo = '<div class="stadium-map">'
+            . '<div class="map-head"><span>SKD Sports Complex</span><span class="map-live-badge"><span class="live-dot" aria-hidden="true"></span>Live availability</span></div>'
+            . '<div class="stadium-photo" data-game-id="' . (int) $game['id'] . '">'
             . '<img src="public/assets/img/skd-aerial.jpg" alt="Aerial view of SKD Sports Complex" onerror="var p=this.closest(\'.stadium-photo\');if(p){p.style.display=\'none\';var f=document.getElementById(\'stadium-fallback\');if(f){f.hidden=false;}}">'
             . '<svg viewBox="0 0 480 520" role="img" aria-label="Aerial map of SKD Sports Complex, tap a side to see its gates">'
             . $zone('north') . $zone('east') . $zone('south') . $zone('west')
             . '</svg></div>'
             . '<div id="stadium-fallback" hidden>' . self::stadiumMapDiagramHtml($game, $summary) . '</div>'
-            . '<p class="map-note"><span class="live-dot" aria-hidden="true"></span> Live: <span class="map-total" data-total>' . number_format($total) . ' tickets left</span>. Tap a side to see its gates. The scoreboard is at the west end.</p>'
+            . '<p class="map-note"><span class="map-total" data-total>' . number_format($total) . ' tickets left</span>. Tap a side to see its gates. The scoreboard is at the west end.</p>'
+            . '<p class="map-legend"><span><span class="legend-dot legend-vip"></span>VIP stand</span><span><span class="legend-dot legend-std"></span>Standard stands</span></p>'
             . '<p class="map-credit">Aerial imagery: Esri, Maxar, Earthstar Geographics.</p>'
-            . self::mapLiveScript((int) $game['id']);
+            . self::mapLiveScript((int) $game['id'])
+            . '</div>';
         return $photo;
     }
 
