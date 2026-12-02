@@ -181,6 +181,53 @@ try {
     gts_step('gate picking summary', false, $e->getMessage());
 }
 
+// 5a. Stadium map: the game page shows the four sides, and the north
+// side page shows only the north gates (12 to 15), never an east gate.
+try {
+    $savedGet = $_GET;
+    $savedWs = $_SESSION['gts_ws_id'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    $_GET['game_id'] = (string) $gameId;
+    unset($_GET['view']);
+    $gameHtml = Buyer::gamePage();
+    $_GET['side'] = 'north';
+    $sideHtml = Buyer::sidePage();
+    $_GET = $savedGet;
+    if ($savedWs === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWs;
+    }
+    $mapOk = str_contains($gameHtml, 'Pick a side') && str_contains($gameHtml, 'NORTH') && str_contains($gameHtml, 'page=side');
+    $sideOk = str_contains($sideHtml, '>12<') && str_contains($sideHtml, '>15<') && !str_contains($sideHtml, 'Pick Gate 7') && !str_contains($sideHtml, 'Pick Gate 16');
+    gts_step('stadium map and side gates', $mapOk && $sideOk, 'map shows four sides, north side shows gates 12 to 15 only');
+} catch (\Throwable $e) {
+    gts_step('stadium map and side gates', false, $e->getMessage());
+}
+
+// 5b. Game photo: a photo set on a game shows on the fixture card,
+// and clearing it removes it.
+try {
+    $savedGetB = $_GET;
+    $savedWsB = $_SESSION['gts_ws_id'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    unset($_GET['date'], $_GET['buy']);
+    Database::run("UPDATE games SET photo_path = 'assets/img/games/smoke-test.jpg' WHERE id = ?", [$gameId]);
+    $eventsWith = Buyer::events();
+    Database::run("UPDATE games SET photo_path = NULL WHERE id = ?", [$gameId]);
+    $eventsWithout = Buyer::events();
+    $_GET = $savedGetB;
+    if ($savedWsB === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWsB;
+    }
+    $photoOk = str_contains($eventsWith, 'game-photo') && str_contains($eventsWith, 'assets/img/games/smoke-test.jpg') && !str_contains($eventsWithout, 'game-photo');
+    gts_step('game photo on fixture card', $photoOk, 'photo shows on the fixture card when set, gone when cleared');
+} catch (\Throwable $e) {
+    gts_step('game photo on fixture card', false, $e->getMessage());
+}
+
 // Pick three available seats at Gate 1 for the rest of the journey.
 $sessionA = 'smoke-session-a';
 $sessionB = 'smoke-session-b';
@@ -392,15 +439,16 @@ try {
 }
 
 // 11e. OFFICIAL TICKET marking and the PDF email attachment: the real
-// ticket card carries the literal OFFICIAL TICKET marking, the sample
-// does not, and the ticket email attaches one PDF per ticket.
+// ticket card carries the gold OFFICIAL seal with the ticket's own
+// seal code, the sample does not, and the ticket email attaches one
+// PDF per ticket.
 try {
     $gameRow = Database::fetch("SELECT g.*, l.name AS league_name FROM games g JOIN leagues l ON l.id = g.league_id WHERE g.id = ? LIMIT 1", [$gameId]);
     $venueRow = Database::fetch("SELECT * FROM venues WHERE id = ? LIMIT 1", [(int) $gameRow['venue_id']]);
     $wsRow = Database::fetch("SELECT * FROM workspaces WHERE id = ? LIMIT 1", [(int) $gameRow['workspace_id']]);
     $card = count($tickets) > 0 ? TicketCard::render($tickets[0], $gameRow, $venueRow, false, $wsRow) : '';
     $sampleCard = TicketCard::sample($gameRow, $venueRow, $wsRow);
-    $markOk = str_contains($card, 'OFFICIAL TICKET') && !str_contains($sampleCard, 'OFFICIAL TICKET');
+    $markOk = str_contains($card, 'official-seal') && str_contains($card, 'OFFICIAL') && !str_contains($sampleCard, 'official-seal');
     // The ticket email, not the wallet code email: the ticket subject
     // carries the fixture after a colon, the code mail does not.
     $emailRow = Database::fetch("SELECT * FROM outbox WHERE channel = 'email' AND recipient = ? AND subject LIKE 'Your GIIN Tickets: %' ORDER BY id DESC LIMIT 1", ['smoke@smoke.test']);
@@ -423,7 +471,7 @@ try {
             $attOk = false;
         }
     }
-    gts_step('OFFICIAL TICKET marking and PDF attachment', $markOk && $attOk, 'real ticket marked OFFICIAL TICKET, sample not, email attaches ' . count($tickets) . ' PDF(s)');
+    gts_step('OFFICIAL TICKET marking and PDF attachment', $markOk && $attOk, 'real ticket carries the gold OFFICIAL seal, sample not, email attaches ' . count($tickets) . ' PDF(s)');
 } catch (\Throwable $e) {
     gts_step('OFFICIAL TICKET marking and PDF attachment', false, $e->getMessage());
 }

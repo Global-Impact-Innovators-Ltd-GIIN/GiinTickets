@@ -99,6 +99,9 @@ button { cursor: pointer; }
 /* Page */
 .page { max-width: 1100px; margin: 0 auto; padding: 16px 12px 90px; }
 h1 { font-size: 26px; margin: 8px 0 12px; color: var(--blue); }
+/* Liberia red rule under every page heading, so red is visible on the
+   default views, light and dark. The splash heading is not in .page. */
+.page h1 { border-bottom: 3px solid var(--red); padding-bottom: 8px; }
 h2 { font-size: 20px; margin: 20px 0 10px; color: var(--blue); }
 h3 { font-size: 16px; margin: 14px 0 8px; }
 p { margin: 8px 0; }
@@ -222,6 +225,7 @@ p { margin: 8px 0; }
 
 /* Fixture cards */
 .game-card { display: block; text-decoration: none; color: inherit; }
+.game-photo { display: block; width: 100%; max-height: 220px; object-fit: cover; border-radius: 10px; margin-bottom: 10px; }
 .game-card .teams { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 18px; font-weight: 800; }
 .flag-badge {
   display: inline-flex; align-items: center; justify-content: center;
@@ -257,10 +261,13 @@ p { margin: 8px 0; }
 .gate-card.selected .gatenum { color: #fff; background: var(--red); border-radius: 8px; padding: 2px 10px; }
 .gate-details { font-size: 10.5px; color: var(--muted); margin-top: 6px; line-height: 1.45; }
 .gate-details b { color: var(--text); font-weight: 600; }
+.gate-price { color: var(--red); font-weight: 800; }
 
 /* Stadium map */
 .stadium { background: var(--surface-muted); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; overflow-x: auto; }
 .stadium svg { display: block; width: 100%; min-width: 340px; height: auto; }
+.stadium a { cursor: pointer; }
+.stadium a:hover .side-zone, .stadium a:focus .side-zone { stroke-width: 4; }
 .map-note { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
 
 /* Seat map */
@@ -328,6 +335,14 @@ p { margin: 8px 0; }
 .tk-value { font-weight: 700; text-align: right; }
 .ticket-qr { text-align: center; padding: 10px 0 4px; }
 .ticket-qr img { width: 190px; height: 190px; }
+/* Ticket stub: QR code, ticket ID, gate, seat, under a dashed tear line. */
+.ticket-stub {
+  display: flex; align-items: center; gap: 16px;
+  border-top: 2px dashed var(--border); padding: 12px 16px 16px;
+}
+.ticket-stub .ticket-qr { padding: 0; flex-shrink: 0; }
+.ticket-stub .ticket-qr img, .ticket-stub .qr-sample { width: 120px; height: 120px; }
+.stub-rows { flex: 1; min-width: 0; }
 .qr-sample {
   width: 190px; height: 190px; margin: 0 auto; display: flex; align-items: center; justify-content: center;
   border: 2px dashed var(--border); border-radius: 10px; color: var(--muted); font-weight: 800; letter-spacing: 2px;

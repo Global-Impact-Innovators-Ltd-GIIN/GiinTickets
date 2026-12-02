@@ -4,8 +4,11 @@
 // short labels only, no paragraphs, no long wording.
 // Header: the organising workspace with its official seal.
 // Fixture: designed, the county flag badge beside each team name.
-// Fields: event, teams, date, time, venue, gate, section, row, seat,
-// price, QR code, ticket ID, buyer name. No em dashes or en dashes.
+// Grid, short labels only: date, time, venue, gate, section, row, seat,
+// price, buyer. Stub: QR code, ticket ID, gate, seat. No check code
+// block, no what-to-bring note, no payment reference, no status wording
+// on the card. The rotating gate code lives below the card, never in it.
+// No em dashes or en dashes.
 
 namespace GTS\Lib;
 
@@ -16,7 +19,6 @@ class TicketCard
     {
         $qr = $sample ? '' : Qr::dataUri(Tickets::qrPayload($t));
         $rows = [
-            ['Event', ($game['league_name'] ?? 'Match') . ' - ' . $game['stage']],
             ['Date', date('l, j F Y', strtotime($game['starts_at']))],
             ['Time', date('g:i A', strtotime($game['starts_at']))],
             ['Venue', $venue['name']],
@@ -25,24 +27,29 @@ class TicketCard
             ['Row', $t['row_label']],
             ['Seat', (string) (int) $t['seat_number']],
             ['Price', Helpers::money((float) $t['price'])],
-            ['Ticket ID', $t['ticket_code']],
             ['Buyer', $t['holder_name']],
         ];
         $grid = '';
         foreach ($rows as [$label, $value]) {
             $grid .= '<div class="tk-row"><span class="tk-label">' . Helpers::esc($label) . '</span><span class="tk-value">' . Helpers::esc($value) . '</span></div>';
         }
-        $sampleBadge = $sample ? '<span class="pill pill-red">SAMPLE</span>' : '';
-        // Gold OFFICIAL seal, generated fresh for each ticket: OFFICIAL with
-        // the ticket's own seal code under it, taken from its signed token.
-        // A seal copied onto another ticket does not match that ticket.
-        // The literal OFFICIAL TICKET marking sits under the header on a
-        // real ticket, so the issued ticket is unmistakable in My Tickets.
-        $officialSeal = $sample ? '' : '<span class="official-seal"><span>OFFICIAL</span><span class="seal-code">' . Helpers::esc(Tickets::sealCode($t)) . '</span></span>';
-        $officialMark = $sample ? '' : '<p class="official-mark"><span class="pill pill-gold">OFFICIAL TICKET</span></p>';
+        // Stub: QR code, ticket ID, gate, seat. The sample ticket keeps
+        // its plain SAMPLE pill in the header and a QR placeholder here.
         $qrBlock = $sample
             ? '<div class="ticket-qr"><div class="qr-sample">QR CODE</div></div>'
             : '<div class="ticket-qr"><img src="' . $qr . '" width="190" height="190" alt="Ticket QR code"></div>';
+        $stub = '<div class="ticket-stub">' . $qrBlock
+            . '<div class="stub-rows">'
+            . '<div class="tk-row"><span class="tk-label">Ticket ID</span><span class="tk-value">' . Helpers::esc($t['ticket_code']) . '</span></div>'
+            . '<div class="tk-row"><span class="tk-label">Gate</span><span class="tk-value">Gate ' . (int) $t['gate_number'] . '</span></div>'
+            . '<div class="tk-row"><span class="tk-label">Seat</span><span class="tk-value">Row ' . Helpers::esc($t['row_label']) . ', Seat ' . (int) $t['seat_number'] . '</span></div>'
+            . '</div></div>';
+        $sampleBadge = $sample ? '<span class="pill pill-red">SAMPLE</span>' : '';
+        // Gold OFFICIAL seal, in the spot where the SAMPLE pill sits:
+        // OFFICIAL with the ticket's own seal code under it, taken from
+        // its signed token. A seal copied onto another ticket does not
+        // match that ticket, so the gate checks seal code and QR match.
+        $officialSeal = $sample ? '' : '<span class="official-seal"><span>OFFICIAL</span><span class="seal-code">' . Helpers::esc(Tickets::sealCode($t)) . '</span></span>';
         $header = '';
         if ($workspace !== null) {
             $seal = !empty($workspace['logo_path'])
@@ -56,15 +63,13 @@ class TicketCard
         }
         return '<article class="ticket">'
             . $header
-            . $officialMark
             . '<div class="ticket-fixture">'
             . '<span class="fixture-team">' . Layout::flagBadge($game['home_flag'] ?? '') . ' ' . Helpers::esc($game['home_team']) . '</span>'
             . '<span class="fixture-vs">VS</span>'
             . '<span class="fixture-team">' . Helpers::esc($game['away_team']) . ' ' . Layout::flagBadge($game['away_flag'] ?? '') . '</span>'
             . '</div>'
             . '<div class="ticket-grid">' . $grid . '</div>'
-            . $qrBlock
-            . '<p class="ticket-note">One scan only.</p>'
+            . $stub
             . '</article>';
     }
 

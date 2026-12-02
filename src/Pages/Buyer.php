@@ -79,6 +79,7 @@ class Buyer
             'hub', 'home' => self::hub(),
             'events' => self::events(),
             'game' => self::gamePage(),
+            'side' => self::sidePage(),
             'count' => self::countPage(),
             'seats' => self::seatsPage(),
             'checkout' => self::checkoutPage(),
@@ -406,7 +407,7 @@ class Buyer
         $current = self::workspace();
         $body = '<h1>Where are you going?</h1>'
             . Layout::flashes()
-            . '<p class="muted">Pick where you are going. Your events, tickets and wallet stay in the workspace you pick.</p>';
+            . '<p class="muted">Pick where you are going.</p>';
         if ($current !== null) {
             $body .= '<div class="card"><p><strong>You are in ' . Helpers::esc($current['name']) . '.</strong></p>'
                 . '<p><a class="btn" href="index.php?page=hub" data-tip="Continue in this workspace">Continue to ' . Helpers::esc($current['name']) . '</a></p></div>';
@@ -488,8 +489,7 @@ class Buyer
         }
         $body = '<h1>' . ($buying ? 'Buy Tickets' : 'Events') . '</h1>'
             . self::maintenanceBanner()
-            . ($buying ? '<p class="muted">Pick a game to start buying.</p>' : '')
-            . $chips . $cards . self::offlineNote();
+            . $chips . $cards;
         return self::wrap($buying ? 'Buy Tickets' : 'Events', $body, 'index.php?page=hub', 'events');
     }
 
@@ -506,7 +506,11 @@ class Buyer
         foreach ($sections as $s) {
             $from = min($from, (float) $s['price']);
         }
+        $photo = !empty($game['photo_path'])
+            ? '<img class="game-photo" src="' . Helpers::esc($game['photo_path']) . '" alt="' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '">'
+            : '';
         return '<a class="card game-card" href="index.php?page=game&amp;game_id=' . (int) $game['id'] . '" data-tip="Buy tickets for this game">'
+            . $photo
             . '<span class="pill">' . Helpers::esc($game['league_name']) . ' - ' . Helpers::esc($game['stage']) . '</span>'
             . '<span class="teams"><span>' . Layout::flagBadge((string) ($game['home_flag'] ?? '')) . ' ' . Helpers::esc($game['home_team']) . '</span>'
             . '<span>vs</span>'
@@ -522,7 +526,100 @@ class Buyer
             . '</a>';
     }
 
-    // ---------- buy flow: game, gate, count, seats ----------
+    /**
+     * The four sides of the stadium, in the corrected layout: VIP stand
+     * and grandstand north with the main entrance, Popular Stand east,
+     * Around the Field south, grandstand and the scoreboard west.
+     */
+    private static function stadiumSides(): array
+    {
+        return [
+            'north' => ['label' => 'North', 'stands' => 'VIP Stand and Grandstand', 'note' => 'Main entrance'],
+            'east' => ['label' => 'East', 'stands' => 'Popular Stand', 'note' => ''],
+            'south' => ['label' => 'South', 'stands' => 'Around the Field', 'note' => ''],
+            'west' => ['label' => 'West', 'stands' => 'Grandstand and Around the Field', 'note' => 'Scoreboard'],
+        ];
+    }
+
+    /** Gate cards for a list of gate summary rows, in gate number order. */
+    private static function gateCardsHtml(array $game, array $rows): string
+    {
+        $cards = '<div class="gate-grid">';
+        foreach ($rows as $row) {
+            $gate = $row['gate'];
+            $available = (int) $row['available'];
+            $perSeat = Tickets::priceFor((int) $game['id'], (int) $gate['section_id'], 'around_field');
+            $line = '<span class="gate-line"><span class="gatelab">Gate</span><span class="gatenum">' . (int) $gate['gate_number'] . '</span></span>'
+                . '<span class="gate-details"><b>' . number_format((int) $gate['seat_count']) . ' seats</b><br>'
+                . Helpers::esc($gate['section_name']) . '<br>'
+                . '<span class="gate-price">From ' . Helpers::money($perSeat) . ' per seat</span><br>'
+                . $available . ' available</span>';
+            if ($available <= 0) {
+                $cards .= '<span class="gate-card" data-tip="This gate is full">' . $line . '<br><span class="pill pill-red">Full</span></span>';
+            } else {
+                $cards .= '<a class="gate-card" href="index.php?page=count&amp;game_id=' . (int) $game['id'] . '&amp;gate_id=' . (int) $gate['id'] . '" data-tip="Pick Gate ' . (int) $gate['gate_number'] . '">' . $line . '</a>';
+            }
+        }
+        $cards .= '</div>';
+        return $cards;
+    }
+
+    /** Stadium map for a game: tap a side, then tap a gate on that side. */
+    private static function stadiumMapHtml(array $game, array $summary): string
+    {
+        $bySide = [];
+        foreach ($summary as $row) {
+            $side = (string) ($row['gate']['side'] ?? '');
+            if (!isset($bySide[$side])) {
+                $bySide[$side] = ['gates' => [], 'seats' => 0, 'available' => 0];
+            }
+            $bySide[$side]['gates'][] = (int) $row['gate']['gate_number'];
+            $bySide[$side]['seats'] += (int) $row['total'];
+            $bySide[$side]['available'] += (int) $row['available'];
+        }
+        $sides = self::stadiumSides();
+        // One zone per side. North and south zones read across; west and
+        // east zones are narrow, so their text runs down the side.
+        $zone = function (string $side, string $rect, string $texts) use ($game, $bySide, $sides): string {
+            $info = $bySide[$side] ?? ['gates' => [], 'seats' => 0, 'available' => 0];
+            $gates = $info['gates'];
+            sort($gates);
+            $gateText = $gates === [] ? 'No gates' : 'Gates ' . $gates[0] . ' to ' . $gates[count($gates) - 1];
+            $fill = $side === 'north' ? '#fde8ec' : '#e8eefc';
+            $stroke = $side === 'north' ? '#bf0a30' : '#0b2a6b';
+            $label = $sides[$side]['label'] . ' - ' . $sides[$side]['stands'] . ($sides[$side]['note'] !== '' ? ', ' . $sides[$side]['note'] : '');
+            return '<a href="index.php?page=side&amp;game_id=' . (int) $game['id'] . '&amp;side=' . $side . '"><title>' . Helpers::esc($label) . ', ' . Helpers::esc($gateText) . ', ' . number_format($info['seats']) . ' seats</title>'
+                . '<rect class="side-zone" ' . $rect . ' fill="' . $fill . '" stroke="' . $stroke . '" stroke-width="2" rx="8"/>'
+                . $texts
+                . '</a>';
+        };
+        $north = $zone('north', 'x="60" y="8" width="280" height="40"',
+            '<text x="200" y="26" text-anchor="middle" font-size="15" font-weight="800" fill="#bf0a30">NORTH</text>'
+            . '<text x="200" y="41" text-anchor="middle" font-size="11.5" fill="#1a1a1a">VIP Stand and Grandstand, Gates 12 to 15, ' . number_format($bySide['north']['seats'] ?? 0) . ' seats</text>');
+        $south = $zone('south', 'x="60" y="252" width="280" height="40"',
+            '<text x="200" y="270" text-anchor="middle" font-size="15" font-weight="800" fill="#0b2a6b">SOUTH</text>'
+            . '<text x="200" y="285" text-anchor="middle" font-size="11.5" fill="#1a1a1a">Around the Field, Gates 16 to 19, ' . number_format($bySide['south']['seats'] ?? 0) . ' seats</text>');
+        $west = $zone('west', 'x="8" y="58" width="44" height="184"',
+            '<text x="30" y="150" text-anchor="middle" font-size="15" font-weight="800" fill="#0b2a6b" transform="rotate(-90 30 150)">WEST</text>'
+            . '<text x="30" y="150" text-anchor="middle" font-size="10.5" fill="#1a1a1a" transform="rotate(-90 30 150)" dy="16">Gates 1 to 6</text>');
+        $east = $zone('east', 'x="348" y="58" width="44" height="184"',
+            '<text x="370" y="150" text-anchor="middle" font-size="15" font-weight="800" fill="#0b2a6b" transform="rotate(90 370 150)">EAST</text>'
+            . '<text x="370" y="150" text-anchor="middle" font-size="10.5" fill="#1a1a1a" transform="rotate(90 370 150)" dy="16">Gates 7 to 11</text>');
+        $svg = '<div class="stadium"><svg viewBox="0 0 400 300" role="img" aria-label="Stadium map, tap a side to see its gates">'
+            . '<rect x="60" y="58" width="280" height="184" fill="#ffffff" stroke="#0b2a6b" stroke-width="2" rx="8"/>'
+            . '<rect x="160" y="110" width="80" height="80" fill="none" stroke="#0b2a6b" stroke-width="1.5"/>'
+            . '<circle cx="200" cy="150" r="16" fill="none" stroke="#0b2a6b" stroke-width="1.5"/>'
+            . '<text x="200" y="150" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2a6b">SKD</text>'
+            . '<text x="200" y="166" text-anchor="middle" font-size="10.5" fill="#5e6066">Sports Complex</text>'
+            . '<rect x="14" y="138" width="26" height="24" fill="#bf0a30" rx="3"/>'
+            . '<text x="27" y="154" text-anchor="middle" font-size="8.5" font-weight="800" fill="#ffffff">TV</text>'
+            . $north . $south . $west . $east
+            . '</svg></div>'
+            . '<p class="map-note">Tap a side to see its gates. The scoreboard is at the west end.</p>';
+        return $svg;
+    }
+
+    // ---------- buy flow: game, stadium, gate, count, seats ----------
 
     public static function gamePage(): string
     {
@@ -532,40 +629,61 @@ class Buyer
             Helpers::redirect('index.php?page=events');
         }
         $summary = Seats::gateSummary((int) $game['id']);
-        $cards = '<div class="gate-grid">';
-        foreach ($summary as $row) {
-            $gate = $row['gate'];
-            $available = (int) $row['available'];
-            $perSeat = Tickets::priceFor((int) $game['id'], (int) $gate['section_id'], 'around_field');
-            $rows = json_decode((string) ($gate['rows_json'] ?? '[]'), true);
-            $rowCount = is_array($rows) ? count($rows) : 0;
-            $line = '<span class="gate-line"><span class="gatelab">Gate</span><span class="gatenum">' . (int) $gate['gate_number'] . '</span></span>'
-                . '<span class="gate-details"><b>' . number_format((int) $gate['seat_count']) . ' seats</b><br>'
-                . Helpers::esc($gate['section_name']) . '<br>'
-                . 'Rows: ' . $rowCount . '<br>'
-                . 'From ' . Helpers::money($perSeat) . ' per seat<br>'
-                . $available . ' available</span>';
-            if ($available <= 0) {
-                $cards .= '<span class="gate-card" data-tip="This gate is full">' . $line . '<br><span class="pill pill-red">Full</span></span>';
-            } else {
-                $cards .= '<a class="gate-card" href="index.php?page=count&amp;game_id=' . (int) $game['id'] . '&amp;gate_id=' . (int) $gate['id'] . '" data-tip="Pick Gate ' . (int) $gate['gate_number'] . '">' . $line . '</a>';
-            }
+        $photo = !empty($game['photo_path'])
+            ? '<img class="game-photo" src="' . Helpers::esc($game['photo_path']) . '" alt="' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '">'
+            : '';
+        $when = date('l, j F Y', strtotime($game['starts_at']));
+        $time = date('g:i A', strtotime($game['starts_at']));
+        $from = 0.0;
+        foreach (self::gameSections((int) $game['id']) as $s) {
+            $from = $from === 0.0 ? (float) $s['price'] : min($from, (float) $s['price']);
         }
-        $cards .= '</div>';
+        $head = '<h1>' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '</h1>'
+            . $photo
+            . '<p class="meta-row">'
+            . '<span>' . Layout::icon('venue') . Helpers::esc($game['venue_name']) . '</span>'
+            . '<span>' . Layout::icon('money') . 'From ' . Helpers::money($from) . '</span>'
+            . '<span>' . Layout::icon('calendar') . Helpers::esc($when) . '</span>'
+            . '<span>' . Layout::icon('clock') . Helpers::esc($time) . '</span>'
+            . '</p>';
+        // All gates, the flat fallback: same gate cards, no side filter.
+        if (Helpers::get('view', '') === 'all') {
+            $body = $head . '<h2>All gates</h2>' . self::gateCardsHtml($game, $summary)
+                . '<p><a href="index.php?page=game&amp;game_id=' . (int) $game['id'] . '" data-tip="Back to the stadium map">Back to the stadium map</a></p>';
+            return self::wrap('All gates', $body, 'index.php?page=events', 'events');
+        }
+        $body = $head . '<h2>Pick a side</h2>' . self::stadiumMapHtml($game, $summary)
+            . '<p><a href="index.php?page=game&amp;game_id=' . (int) $game['id'] . '&amp;view=all" data-tip="See every gate in one list">All gates</a></p>';
+        return self::wrap('Pick a side', $body, 'index.php?page=events', 'events');
+    }
+
+    /** Gates on one side of the stadium only. */
+    public static function sidePage(): string
+    {
+        $game = self::gameRow(Helpers::getInt('game_id', 0));
+        $side = Helpers::get('side', '');
+        $sides = self::stadiumSides();
+        if ($game === null || !isset($sides[$side])) {
+            Helpers::flash('error', 'Pick a game and a side of the stadium first.');
+            Helpers::redirect('index.php?page=events');
+        }
+        $summary = Seats::gateSummary((int) $game['id']);
+        $rows = array_values(array_filter($summary, fn($row) => (string) ($row['gate']['side'] ?? '') === $side));
+        $label = $sides[$side]['label'] . ' side, ' . $sides[$side]['stands'];
         $body = '<h1>' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '</h1>'
-            . '<p class="muted">' . Helpers::esc($game['league_name']) . ' - ' . Helpers::esc($game['stage']) . ' | '
-            . Helpers::esc(date('l, j F Y g:i A', strtotime($game['starts_at']))) . ' | '
-            . Helpers::esc($game['venue_name']) . '</p>'
-            . '<h2>Pick a gate</h2>' . $cards
-            . '<p class="muted">Gate staff can validate tickets offline with the printed manifest.</p>';
-        return self::wrap('Pick a gate', $body, 'index.php?page=events', 'events');
+            . '<h2>Pick a gate, ' . Helpers::esc($label) . '</h2>' . self::gateCardsHtml($game, $rows)
+            . '<p><a href="index.php?page=game&amp;game_id=' . (int) $game['id'] . '" data-tip="Back to the stadium map">Back to the stadium map</a></p>';
+        return self::wrap('Pick a gate', $body, 'index.php?page=game&amp;game_id=' . (int) $game['id'], 'events');
     }
 
     public static function countPage(): string
     {
         $game = self::gameRow(Helpers::getInt('game_id', 0));
         $gateId = Helpers::getInt('gate_id', 0);
-        $gate = $gateId > 0 ? Database::fetch("SELECT * FROM gates WHERE id = ? LIMIT 1", [$gateId]) : null;
+        $gate = $gateId > 0 ? Database::fetch(
+            "SELECT g.*, s.name AS section_name FROM gates g JOIN sections s ON s.id = g.section_id WHERE g.id = ? LIMIT 1",
+            [$gateId]
+        ) : null;
         if ($game === null || $gate === null) {
             Helpers::flash('error', 'Pick a game and a gate first.');
             Helpers::redirect('index.php?page=events');
@@ -583,7 +701,11 @@ class Buyer
             $types .= '<label data-tip="' . Helpers::esc($label) . '"><input type="radio" name="ticket_type" value="' . Helpers::esc($key) . '"' . $checked . '> ' . Helpers::esc($label) . '</label>';
         }
         $body = '<h1>How many seats?</h1>'
-            . '<p class="muted">' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . ', Gate ' . (int) $gate['gate_number'] . ', ' . Helpers::esc($gate['section_name'] ?? '') . '. From ' . Helpers::money($perSeat) . ' per seat.</p>'
+            . '<p class="meta-row">'
+            . '<span>' . Layout::icon('gate') . 'Gate ' . (int) $gate['gate_number'] . '</span>'
+            . '<span>' . Helpers::esc($gate['section_name'] ?? '') . '</span>'
+            . '<span>' . Layout::icon('money') . 'From ' . Helpers::money($perSeat) . ' per seat</span>'
+            . '</p>'
             . '<form class="form" method="post" action="index.php?page=count">'
             . Helpers::csrfField()
             . '<input type="hidden" name="action" value="pick_count">'
@@ -597,7 +719,12 @@ class Buyer
             . '<p class="muted">Family seats are kept together in one row when possible.</p>'
             . '<button class="btn btn-block" type="submit" data-tip="Continue to pick your seats">Pick seats</button>'
             . '</form>';
-        return self::wrap('How many seats', $body, 'index.php?page=game&amp;game_id=' . (int) $game['id'], 'events');
+        // Back goes to the side the gate sits on, or to the stadium map.
+        $side = (string) ($gate['side'] ?? '');
+        $back = in_array($side, ['north', 'east', 'south', 'west'], true)
+            ? 'index.php?page=side&amp;game_id=' . (int) $game['id'] . '&amp;side=' . $side
+            : 'index.php?page=game&amp;game_id=' . (int) $game['id'];
+        return self::wrap('How many seats', $body, $back, 'events');
     }
 
     public static function seatsPage(): string
@@ -642,7 +769,12 @@ class Buyer
             $map .= '</div>';
         }
         $body = '<h1>Pick your seats</h1>'
-            . '<p class="muted">' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . ', Gate ' . (int) $gate['gate_number'] . ', ' . Helpers::esc($gate['section_name']) . '. ' . Helpers::esc(Tickets::TYPES[$type]) . ', ' . Helpers::money($perSeat) . ' per seat. Pick ' . $count . ' seat' . ($count > 1 ? 's' : '') . '.</p>'
+            . '<p class="meta-row">'
+            . '<span>' . Layout::icon('gate') . 'Gate ' . (int) $gate['gate_number'] . '</span>'
+            . '<span>' . Helpers::esc($gate['section_name']) . '</span>'
+            . '<span>' . Layout::icon('money') . Helpers::money($perSeat) . ' per seat</span>'
+            . '<span>' . Layout::icon('seat') . 'Pick ' . $count . ' seat' . ($count > 1 ? 's' : '') . '</span>'
+            . '</p>'
             . '<div class="legend"><span><span class="swatch avail"></span> Available</span><span><span class="swatch sel"></span> Selected</span><span><span class="swatch sold"></span> Sold</span></div>'
             . '<form class="form" id="seatForm" method="post" action="index.php?page=seats" data-max-seats="' . $count . '" data-per-seat="' . $perSeat . '">'
             . Helpers::csrfField()

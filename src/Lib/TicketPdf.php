@@ -219,9 +219,8 @@ class TicketPdf
             self::rect($ops, 540, 232, 34, 18, $awayRgb);
             self::text($ops, 547, 238, 10, 'F2', [1, 1, 1], strtoupper($awayFlag));
         }
-        // Details: event full width, then two columns, then ticket ID and buyer.
-        self::text($ops, 16, 202, 8.5, 'F1', $grey, 'Event');
-        self::text($ops, 78, 202, 11, 'F2', $black, self::truncate(($game['league_name'] ?? 'Match') . ' - ' . $game['stage'], 52));
+        // Details: two columns of short labels only, then the buyer on
+        // the bottom row. No event row, no check code, no notes.
         $left = [
             ['Date', date('l, j F Y', strtotime($game['starts_at']))],
             ['Time', date('g:i A', strtotime($game['starts_at']))],
@@ -234,29 +233,27 @@ class TicketPdf
             ['Seat', (string) (int) $t['seat_number']],
             ['Price', Helpers::money((float) $t['price'])],
         ];
-        $y = 180;
+        $y = 202;
         foreach ($left as [$label, $value]) {
             self::text($ops, 16, $y, 8.5, 'F1', $grey, $label);
             self::text($ops, 78, $y, 11, 'F2', $black, $value);
             $y -= 22;
         }
-        $y = 180;
+        $y = 202;
         foreach ($right as [$label, $value]) {
             self::text($ops, 300, $y, 8.5, 'F1', $grey, $label);
             self::text($ops, 362, $y, 11, 'F2', $black, $value);
             $y -= 22;
         }
-        // Ticket ID and buyer on the bottom row.
-        self::text($ops, 16, 92, 8.5, 'F1', $grey, 'Buyer');
-        self::text($ops, 78, 92, 11, 'F2', $black, self::truncate($t['holder_name'], 30));
-        self::text($ops, 300, 92, 8.5, 'F1', $grey, 'Ticket ID');
-        self::text($ops, 362, 92, 11, 'F2', $black, $t['ticket_code']);
-        // QR code, right side.
+        // Buyer on the bottom row.
+        self::text($ops, 16, 104, 8.5, 'F1', $grey, 'Buyer');
+        self::text($ops, 78, 104, 11, 'F2', $black, self::truncate($t['holder_name'], 30));
+        // Stub, right of the divider: QR code, ticket ID, gate, seat.
+        $ops[] = sprintf('%.3f %.3f %.3f RG 0.6 w 440 60 m 440 250 l S', $grey[0], $grey[1], $grey[2]);
         $ops[] = 'q 104 0 0 104 462 92 cm /ImQr Do Q';
-        self::text($ops, 462, 80, 9, 'F1', $grey, 'One scan only.');
-        // Footer.
-        self::text($ops, 16, 44, 9, 'F1', $grey, 'Show this ticket at your gate.');
-        self::text($ops, 16, 30, 8, 'F1', $grey, 'Signed GIIN ticket. A copied code still admits once only, first scan wins.');
+        self::text($ops, 462, 80, 8.5, 'F1', $grey, 'Ticket ID');
+        self::text($ops, 462, 68, 9.5, 'F2', $black, self::truncate($t['ticket_code'], 22));
+        self::text($ops, 462, 52, 9.5, 'F2', $black, 'Gate ' . (int) $t['gate_number'] . ', Row ' . $t['row_label'] . ', Seat ' . (int) $t['seat_number']);
         return implode("\n", $ops);
     }
 

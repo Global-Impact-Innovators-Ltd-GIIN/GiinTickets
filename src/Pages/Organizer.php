@@ -201,6 +201,65 @@ class Organizer
             Helpers::redirect('staff.php?view=games');
         }
 
+        if ($action === 'game_photo') {
+            $id = Helpers::postInt('game_id');
+            $game = Database::fetch("SELECT * FROM games WHERE id = ? AND workspace_id = ?", [$id, $wsId]);
+            $file = $_FILES['game_photo'] ?? null;
+            if ($game === null) {
+                Helpers::flash('error', 'That game was not found.');
+            } elseif ($file === null || empty($file['tmp_name']) || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+                Helpers::flash('error', 'Choose a photo file first.');
+            } else {
+                $info = @getimagesize($file['tmp_name']);
+                $allowed = [IMAGETYPE_JPEG => 'jpg', IMAGETYPE_PNG => 'png', IMAGETYPE_GIF => 'gif', IMAGETYPE_WEBP => 'webp'];
+                if ($info === false || !isset($allowed[$info[2]])) {
+                    Helpers::flash('error', 'That is not a photo. Upload a JPG, PNG, GIF or WebP file.');
+                } elseif ((int) $file['size'] > 2 * 1024 * 1024) {
+                    Helpers::flash('error', 'The photo is too large. Keep it under 2 MB.');
+                } else {
+                    $dir = GTS_ROOT . '/public/assets/img/games';
+                    if (!is_dir($dir)) {
+                        mkdir($dir, 0770, true);
+                    }
+                    $path = 'assets/img/games/' . $id . '.' . $allowed[$info[2]];
+                    $old = (string) ($game['photo_path'] ?? '');
+                    if ($old !== '' && $old !== $path) {
+                        $oldFile = GTS_ROOT . '/public/' . ltrim($old, '/');
+                        if (is_file($oldFile)) {
+                            unlink($oldFile);
+                        }
+                    }
+                    if (!move_uploaded_file($file['tmp_name'], GTS_ROOT . '/public/' . $path)) {
+                        Helpers::flash('error', 'Could not save the photo. Try again.');
+                    } else {
+                        Database::run("UPDATE games SET photo_path = ? WHERE id = ? AND workspace_id = ?", [$path, $id, $wsId]);
+                        Audit::log($uid, $wsId, 'game_photo', 'games', $id, 'Photo uploaded for game ' . $game['home_team'] . ' vs ' . $game['away_team'] . '.');
+                        Helpers::flash('ok', 'Photo uploaded. It now shows on the fixture card and in the buy flow.');
+                    }
+                }
+            }
+            Helpers::redirect('staff.php?view=games');
+        }
+
+        if ($action === 'game_photo_remove') {
+            $id = Helpers::postInt('game_id');
+            $game = Database::fetch("SELECT * FROM games WHERE id = ? AND workspace_id = ?", [$id, $wsId]);
+            if ($game === null) {
+                Helpers::flash('error', 'That game was not found.');
+            } elseif (empty($game['photo_path'])) {
+                Helpers::flash('error', 'There is no photo to remove for this game.');
+            } else {
+                $file = GTS_ROOT . '/public/' . ltrim((string) $game['photo_path'], '/');
+                if (is_file($file)) {
+                    unlink($file);
+                }
+                Database::run("UPDATE games SET photo_path = NULL WHERE id = ? AND workspace_id = ?", [$id, $wsId]);
+                Audit::log($uid, $wsId, 'game_photo_remove', 'games', $id, 'Photo removed for game ' . $game['home_team'] . ' vs ' . $game['away_team'] . '.');
+                Helpers::flash('ok', 'Photo removed for this game.');
+            }
+            Helpers::redirect('staff.php?view=games');
+        }
+
         if ($action === 'game_publish' || $action === 'game_hide') {
             $id = Helpers::postInt('game_id');
             $game = Database::fetch("SELECT * FROM games WHERE id = ? AND workspace_id = ?", [$id, $wsId]);
@@ -485,7 +544,7 @@ class Organizer
         $sql .= " ORDER BY g.starts_at";
         $games = Database::fetchAll($sql, $params);
         $out = '<h1>' . Layout::icon('calendar') . ' Games</h1>';
-        $out .= '<p class="muted">Set the teams, date, time, venue, stage and price per section for every game. Publish a game to show it to buyers.</p>';
+        $out .= '<p class="muted">Publish a game to show it to buyers.</p>';
         $out .= '<div class="card"><h2>New game</h2><form class="form" method="post" action="staff.php?view=games">' . Helpers::csrfField()
             . '<input type="hidden" name="action" value="game_create">'
             . '<label for="gm-league">League</label><select id="gm-league" name="league_id">';
@@ -536,7 +595,19 @@ class Organizer
             foreach ($venues as $v) {
                 $out .= '<option value="' . (int) $v['id'] . '"' . ((int) $g['venue_id'] === (int) $v['id'] ? ' selected' : '') . '>' . Helpers::esc($v['name']) . '</option>';
             }
-            $out .= '</select><p><button class="btn btn-sm" type="submit">Save changes</button></p></form></details></div>';
+            $out .= '</select><p><button class="btn btn-sm" type="submit">Save changes</button></p></form></details>'
+                . '<details class="fold"><summary>' . Layout::icon('venue') . ' Game photo</summary>'
+                . (!empty($g['photo_path']) ? '<img class="game-photo" src="' . Helpers::esc($g['photo_path']) . '" alt="Photo for ' . Helpers::esc($g['home_team']) . ' vs ' . Helpers::esc($g['away_team']) . '">' : '<p class="muted">No photo yet. The fixture card shows without one.</p>')
+                . '<form class="form" method="post" action="staff.php?view=games" enctype="multipart/form-data">' . Helpers::csrfField()
+                . '<input type="hidden" name="action" value="game_photo"><input type="hidden" name="game_id" value="' . (int) $g['id'] . '">'
+                . '<label>Photo (JPG, PNG, GIF or WebP, under 2 MB)</label><input name="game_photo" type="file" required accept=".jpg,.jpeg,.png,.gif,.webp">'
+                . '<p><button class="btn btn-sm" type="submit" data-tip="Upload this photo for the game">Upload photo</button></p></form>';
+            if (!empty($g['photo_path'])) {
+                $out .= '<form class="form" method="post" action="staff.php?view=games">' . Helpers::csrfField()
+                    . '<input type="hidden" name="action" value="game_photo_remove"><input type="hidden" name="game_id" value="' . (int) $g['id'] . '">'
+                    . '<p><button class="btn btn-sm btn-ghost" type="submit" data-tip="Remove the photo from this game">Remove photo</button></p></form>';
+            }
+            $out .= '</details></div>';
         }
         if ($games === []) {
             $out .= '<p class="muted">No games yet for this view. Create one above, or import a fixture.</p>';
@@ -552,7 +623,7 @@ class Organizer
         $venues = Database::fetchAll("SELECT * FROM venues WHERE workspace_id = ? ORDER BY name", [$wsId]);
         $importId = Helpers::getInt('import_id');
         $out = '<h1>' . Layout::icon('list') . ' Fixture import</h1>';
-        $out .= '<p class="muted">Upload the league fixture as PDF, Word, Excel, CSV or text. The system reads the file, you review what was read, then Generate builds the game cards sorted by date and time. No AI is used, only reading the file. Old .doc files must be saved as .docx in Word first.</p>';
+        $out .= '<p class="muted">Upload a fixture file. Review what was read, then tap Generate.</p>';
         $out .= '<div class="card"><h2>Upload a fixture</h2><form class="form" method="post" action="staff.php?view=fixtures" enctype="multipart/form-data">' . Helpers::csrfField()
             . '<input type="hidden" name="action" value="fixture_upload">'
             . '<label for="fx-league">League</label><select id="fx-league" name="league_id">';
@@ -560,6 +631,7 @@ class Organizer
             $out .= '<option value="' . (int) $l['id'] . '">' . Helpers::esc($l['name']) . ' (' . Helpers::esc($l['season']) . ')</option>';
         }
         $out .= '</select><label for="fx-file">Fixture file (PDF, Word, Excel, CSV, text)</label><input id="fx-file" name="fixture_file" type="file" required accept=".pdf,.docx,.doc,.xlsx,.xls,.csv,.txt">'
+            . '<p class="muted">Old .doc files must be saved as .docx in Word first.</p>'
             . '<p><button class="btn" type="submit" data-tip="Read the file and show what was found">Upload and read</button></p></form></div>';
         if ($importId > 0) {
             $row = Database::fetch("SELECT * FROM fixture_imports WHERE id = ? AND workspace_id = ?", [$importId, $wsId]);
@@ -612,7 +684,7 @@ class Organizer
         // Upload a flag image per county, or remove it to go back to the
         // colour badge with the county code.
         $flags = Database::fetchAll("SELECT * FROM flags ORDER BY name");
-        $out .= '<div class="card"><h2>County flags</h2><p class="muted">Upload a flag image for each county. It shows beside the team name on fixture cards and on tickets. JPG, PNG, GIF or WebP, under 500 KB.</p><div class="table-wrap"><table class="data"><thead><tr><th>Flag</th><th>County</th><th>Code</th><th>Upload</th><th></th></tr></thead><tbody>';
+        $out .= '<div class="card"><h2>County flags</h2><p class="muted">Flags show beside the team name on fixture cards and tickets. JPG, PNG, GIF or WebP, under 500 KB.</p><div class="table-wrap"><table class="data"><thead><tr><th>Flag</th><th>County</th><th>Code</th><th>Upload</th><th></th></tr></thead><tbody>';
         foreach ($flags as $f) {
             $out .= '<tr><td>' . Layout::flagBadge((string) $f['code']) . '</td><td>' . Helpers::esc($f['name']) . '</td><td>' . Helpers::esc($f['code']) . '</td>'
                 . '<td><form class="form" method="post" action="staff.php?view=fixtures" enctype="multipart/form-data">' . Helpers::csrfField()
@@ -639,7 +711,7 @@ class Organizer
         $wsId = (int) $ws['id'];
         $venues = Database::fetchAll("SELECT * FROM venues WHERE workspace_id = ? ORDER BY name", [$wsId]);
         $out = '<h1>' . Layout::icon('venue') . ' Venue manager</h1>';
-        $out .= '<p class="muted">Sections and gates with per gate seat counts. This is the working layout, pending the Ministry official seating plan. Changing a gate seat count rebuilds that gate seats in rows A to H. A gate with sold tickets cannot change its seat count.</p>';
+        $out .= '<p class="muted">Working layout, pending the Ministry official seating plan.</p>';
         $out .= '<div class="card"><h2>New venue</h2><form class="form" method="post" action="staff.php?view=venue">' . Helpers::csrfField()
             . '<input type="hidden" name="action" value="venue_create">'
             . '<label for="vn-name">Venue name</label><input id="vn-name" name="name" type="text" required maxlength="200">'
@@ -695,7 +767,7 @@ class Organizer
         $wsId = (int) $ws['id'];
         $staff = Database::fetchAll("SELECT * FROM users WHERE workspace_id = ? ORDER BY role, name", [$wsId]);
         $out = '<h1>' . Layout::icon('users') . ' Staff</h1>';
-        $out .= '<p class="muted">Create staff accounts for this workspace. Each role sees only its own view. Never share a password by email or chat; give it to the person directly.</p>';
+        $out .= '<p class="muted">Each role sees only its own view. Never share a password by email or chat.</p>';
         $out .= '<div class="card"><h2>New staff account</h2><form class="form" method="post" action="staff.php?view=staff">' . Helpers::csrfField()
             . '<input type="hidden" name="action" value="staff_create">'
             . '<label for="st-name">Full name</label><input id="st-name" name="name" type="text" required maxlength="200">'

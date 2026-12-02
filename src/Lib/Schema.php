@@ -117,6 +117,7 @@ class Schema
                     'away_team' => 'VARCHAR(100) NOTNULL',
                     'home_flag' => 'VARCHAR(10) NULL',
                     'away_flag' => 'VARCHAR(10) NULL',
+                    'photo_path' => 'VARCHAR(255) NULL',
                     'starts_at' => 'DATETIME NOTNULL',
                     'stage' => 'VARCHAR(50) NOTNULL DEFAULT \'Group stage\'',
                     'status' => 'VARCHAR(20) NOTNULL DEFAULT \'hidden\'',
@@ -511,6 +512,9 @@ class Schema
     private static function ensureAddedColumns(\PDO $pdo, string $driver): void
     {
         $added = [
+            'games' => [
+                'photo_path' => 'VARCHAR(255) NULL',
+            ],
             'tickets' => [
                 'scanned_by' => 'INT NULL',
                 'seat_key' => 'INT GENERATED ALWAYS AS (CASE WHEN status IN (\'valid\',\'used\',\'reserved\',\'refunded\') THEN seat_id ELSE NULL END) VIRTUAL',
