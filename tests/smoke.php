@@ -2,6 +2,8 @@
 // GIIN Ticketing System - CLI smoke test on SQLite.
 // Usage: php tests/smoke.php
 // Creates its own temp SQLite file and never touches a live database.
+// The built in servers it spawns read the same temp file through a
+// throwaway config, so no step depends on config/config.php.
 // Steps: install schema, seed, render splash and hub HTML, gate picking
 // summary, seat selection and hold, double booking attempt (second
 // session refused with a clear message), checkout with the test gateway,
@@ -50,10 +52,41 @@ $testConfig = [
 
 // Manifest signing keys, generated in memory for this run only. The
 // signed manifest needs an Ed25519 keypair; the smoke config carries no
-// saved keys, so one is made here and never written to disk.
+// saved keys, so one is made here. The throwaway server config below
+// carries the same pair so the built in server signs with the same
+// keys; that file is deleted at the end of the run.
 $manifestKeypair = sodium_crypto_sign_keypair();
 $testConfig['manifest_private_key'] = base64_encode(sodium_crypto_sign_secretkey($manifestKeypair));
 $testConfig['manifest_public_key'] = base64_encode(sodium_crypto_sign_publickey($manifestKeypair));
+
+// Throwaway server config for this run only. The built in servers the
+// live steps spawn run public/*.php through src/bootstrap.php, which
+// reads config/config.php, and on the live server that file points at
+// the live MySQL database, which has no test accounts and must never be
+// touched by this suite. This file gives those servers the same values
+// as $testConfig, so they read this run's temp SQLite file instead, the
+// same database the fixtures live in. Deleted by gts_cleanup().
+$serverConfig = $testConfig;
+$serverConfig['session_name'] = 'GTSSESSID';
+$serverConfig['upload_dir'] = GTS_ROOT . '/storage/uploads';
+$serverConfig['max_upload_mb'] = 10;
+$serverConfig['whatsapp'] = ['mode' => 'test', 'phone_number_id' => '', 'access_token' => '', 'template' => 'gts_otp', 'language' => 'en_US'];
+$configPath = $tmpDir . '/gts_smoke_config_' . getmypid() . '.php';
+if (file_put_contents($configPath, "<?php\n// GIIN Tickets smoke test server config, generated for one run only.\n// Points the built in server at the run's temp SQLite file. Deleted\n// at the end of the run. Never used on a live install.\nreturn " . var_export($serverConfig, true) . ";\n") === false) {
+    echo "Smoke test cannot write its server config file.\n";
+    exit(1);
+}
+
+// The built in server command every live step spawns. It runs under the
+// same PHP binary as this suite (on the live server that is php81, which
+// has sodium; plain `php` there is 8.0 without it) and reads the run's
+// throwaway config, so the server sees the same test database as the
+// fixtures.
+function gts_server_cmd(int $port): string
+{
+    global $configPath;
+    return 'GTS_CONFIG_FILE=' . escapeshellarg($configPath) . ' ' . escapeshellarg(PHP_BINARY) . ' -S 127.0.0.1:' . $port . ' -t ' . escapeshellarg(GTS_ROOT . '/public');
+}
 
 function gts_config(?string $key = null)
 {
@@ -112,11 +145,15 @@ function gts_step(string $name, bool $ok, string $detail = ''): void
 
 function gts_cleanup(): void
 {
-    global $dbPath, $csvPath, $docxPath;
+    global $dbPath, $csvPath, $docxPath, $configPath;
     @unlink($dbPath);
     @unlink($csvPath);
     @unlink($docxPath);
+    @unlink($configPath);
 }
+
+// Always remove the run's temp files, even when a step exits early.
+register_shutdown_function('gts_cleanup');
 
 try {
     Database::connect($testConfig['db']);
@@ -633,7 +670,7 @@ if (!file_exists($indexFile)) {
 } else {
     $port = 18099;
     $logFile = $tmpDir . '/gts_smoke_server_' . getmypid() . '.log';
-    $pid = (int) trim((string) shell_exec('php -S 127.0.0.1:' . $port . ' -t ' . escapeshellarg(GTS_ROOT . '/public') . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
+    $pid = (int) trim((string) shell_exec(gts_server_cmd($port) . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
     // Poll until the server answers (up to about 6 seconds). A single
     // fetch right after startup is a race on a busy machine, not a
     // failure of the buyer page.
@@ -718,7 +755,7 @@ try {
 }
 
 // 23. Gate page serves the camera scanner and the reconciliation panel,
-// through the built in server against the dev database, signed in as
+// through the built in server against the run's temp database, signed in as
 // the demo super admin. The counts endpoint is checked live too.
 $gateFile = GTS_ROOT . '/public/gate.php';
 if (!file_exists($gateFile)) {
@@ -727,7 +764,7 @@ if (!file_exists($gateFile)) {
     $port = 18098;
     $logFile = $tmpDir . '/gts_smoke_gate_server_' . getmypid() . '.log';
     $jar = $tmpDir . '/gts_smoke_gate_cookies_' . getmypid() . '.txt';
-    $pid = (int) trim((string) shell_exec('php -S 127.0.0.1:' . $port . ' -t ' . escapeshellarg(GTS_ROOT . '/public') . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
+    $pid = (int) trim((string) shell_exec(gts_server_cmd($port) . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
     $gateHtml = false;
     $tries = 0;
     while ($tries < 12 && $gateHtml === false) {
@@ -764,7 +801,7 @@ if (!file_exists($gateFile)) {
 // Owner is never offered here: that door is console.php, and the staff
 // door refuses a Platform Owner pick outright. The role matrix is
 // checked in process, and the page itself is driven live through the
-// built in server against the dev database, signed in as the demo
+// built in server against the run's temp database, signed in as the demo
 // accounts.
 try {
     $gvId = Auth::createUser((int) $workspace['id'], 'Smoke Gate', 'gate24@smoke.test', 'Test1234!', 'gate_verifier');
@@ -796,7 +833,7 @@ if (!file_exists($signinFile)) {
     $port = 18097;
     $logFile = $tmpDir . '/gts_smoke_signin_server_' . getmypid() . '.log';
     $jar = $tmpDir . '/gts_smoke_signin_cookies_' . getmypid() . '.txt';
-    $pid = (int) trim((string) shell_exec('php -S 127.0.0.1:' . $port . ' -t ' . escapeshellarg(GTS_ROOT . '/public') . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
+    $pid = (int) trim((string) shell_exec(gts_server_cmd($port) . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
     $signinHtml = false;
     $tries = 0;
     while ($tries < 12 && $signinHtml === false) {
@@ -913,11 +950,11 @@ try {
 
 // 26. The verifier sees their own count on the gate page, and the
 // admin sees the per verifier table in the staff portal tickets view.
-// Live through the built in server against the dev database.
+// Live through the built in server against the run's temp database.
 $port = 18096;
 $logFile = $tmpDir . '/gts_smoke_verifier_server_' . getmypid() . '.log';
 $jar = $tmpDir . '/gts_smoke_verifier_cookies_' . getmypid() . '.txt';
-$pid = (int) trim((string) shell_exec('php -S 127.0.0.1:' . $port . ' -t ' . escapeshellarg(GTS_ROOT . '/public') . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
+$pid = (int) trim((string) shell_exec(gts_server_cmd($port) . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
 $verifierLiveOk = false;
 $verifierLiveDetail = 'server did not answer';
 $tries = 0;
@@ -1191,7 +1228,7 @@ if (!file_exists($platformFile) || !file_exists($consoleFile)) {
     $port = 18095;
     $logFile = $tmpDir . '/gts_smoke_platform_server_' . getmypid() . '.log';
     $jar = $tmpDir . '/gts_smoke_platform_cookies_' . getmypid() . '.txt';
-    $pid = (int) trim((string) shell_exec('php -S 127.0.0.1:' . $port . ' -t ' . escapeshellarg(GTS_ROOT . '/public') . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
+    $pid = (int) trim((string) shell_exec(gts_server_cmd($port) . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $!'));
     $liveOk = false;
     $liveDetail = 'server did not answer';
     $tries = 0;
@@ -1548,10 +1585,19 @@ $pickerLive = [];
 $pickerPort = 18094;
 $pickerDocRoot = __DIR__ . '/../public';
 $pickerJar = tempnam(sys_get_temp_dir(), 'gts-picker-jar');
+// The picker server runs under the same PHP binary as this suite and
+// reads the run's throwaway config, like every other spawned server.
+$pickerEnv = getenv();
+if (!is_array($pickerEnv)) {
+    $pickerEnv = [];
+}
+$pickerEnv['GTS_CONFIG_FILE'] = $configPath;
 $pickerServer = proc_open(
-    ['php', '-S', '127.0.0.1:' . $pickerPort, '-t', $pickerDocRoot],
+    [PHP_BINARY, '-S', '127.0.0.1:' . $pickerPort, '-t', $pickerDocRoot],
     [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-    $pickerPipes
+    $pickerPipes,
+    null,
+    $pickerEnv
 );
 if (is_resource($pickerServer)) {
     try {
@@ -1598,24 +1644,16 @@ gts_step('picker-live-server', $pickerLivePass,
 
 // Steps 40 to 45: Platform Owner jurisdiction over workspace staff.
 // The portal POST actions run through the built in server, which reads
-// config/config.php and therefore the dev database
-// (storage/test.sqlite), not this run's temp file. Fixtures live in
-// that dev database and are removed at the end of step 45, so a repeat
-// run starts clean. The second PDO below only reads and cleans that
-// dev database; the suite's own temp file is untouched by these steps.
-$jurPdo = new PDO('sqlite:' . GTS_ROOT . '/storage/test.sqlite');
+// the run's throwaway server config and therefore this run's temp
+// SQLite file, the same database the fixtures live in, never the live
+// database. Fixtures are removed at the end of step 45, so a repeat run
+// starts clean. The second PDO below only reads and cleans that temp
+// file; it is a separate connection to the same file the suite itself
+// uses. The temp file is installed and seeded at the top of the run,
+// so no build step is needed here.
+$jurPdo = new PDO('sqlite:' . $dbPath);
 $jurPdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $jurPdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
-// The dev database is a local file, never the live database. On a
-// machine where it was never built, PDO opens an empty file, so the
-// jurisdiction steps below would fail with "no such table: users".
-// Build it here when the users table is missing, so the suite is
-// self contained on any machine, including the live server.
-$jurHasUsers = (int) $jurPdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'")->fetchColumn() > 0;
-if (!$jurHasUsers) {
-    Schema::install($jurPdo, 'sqlite');
-    Seed::run($jurPdo, 'sqlite', true);
-}
 $jurRow = function (string $sql, array $params = []) use ($jurPdo): ?array {
     $st = $jurPdo->prepare($sql);
     $st->execute($params);
@@ -1632,7 +1670,7 @@ $jurRun = function (string $sql, array $params = []) use ($jurPdo): void {
 $jurStart = function (int $port) use ($tmpDir): array {
     $jar = $tmpDir . '/gts_smoke_jur_' . getmypid() . '_' . $port . '.txt';
     $log = $tmpDir . '/gts_smoke_jur_' . getmypid() . '_' . $port . '.log';
-    $pid = (int) trim((string) shell_exec('php -S 127.0.0.1:' . $port . ' -t ' . escapeshellarg(GTS_ROOT . '/public') . ' > ' . escapeshellarg($log) . ' 2>&1 & echo $!'));
+    $pid = (int) trim((string) shell_exec(gts_server_cmd($port) . ' > ' . escapeshellarg($log) . ' 2>&1 & echo $!'));
     $token = '';
     $tries = 0;
     while ($tries < 12 && $token === '') {
@@ -1686,7 +1724,7 @@ $jurStaffSignin = function (int $port, string $email, string $password) use ($tm
 };
 
 // 40. Platform Owner designates a workspace admin by creating one.
-// The fixture workspace is made in the dev database first, so a repeat
+// The fixture workspace is made in the temp database first, so a repeat
 // run starts clean even if an earlier run died mid step.
 $jurWsId = 0;
 $jur = ['pid' => 0, 'jar' => '', 'log' => '', 'token' => '', 'signedIn' => false];
@@ -1871,7 +1909,7 @@ try {
     gts_step('business data stays locked while the workspace is locked', false, $e->getMessage());
 } finally {
     $jurStop($jur);
-    // Remove the jurisdiction fixtures from the dev database so the
+    // Remove the jurisdiction fixtures from the temp database so the
     // next run starts clean, including the failed sign in rows, which
     // count toward the lockout.
     $jurRun("DELETE FROM users WHERE email IN ('jur-create@smoke.test', 'jur-promote@smoke.test')");

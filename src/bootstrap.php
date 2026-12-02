@@ -9,6 +9,15 @@ define('GTS_ROOT', dirname(__DIR__));
 define('GTS_PUBLIC', __DIR__);
 
 $configFile = GTS_ROOT . '/config/config.php';
+// Test override: tests/smoke.php writes a throwaway config for one run
+// and hands it to the built in servers it spawns, so those servers read
+// the run's test database instead of the live config. Only a file that
+// exists is used; a missing or empty value falls back to the normal
+// config below. Nothing on a live install sets this variable.
+$overrideFile = getenv('GTS_CONFIG_FILE');
+if (is_string($overrideFile) && $overrideFile !== '' && file_exists($overrideFile)) {
+    $configFile = $overrideFile;
+}
 if (!file_exists($configFile)) {
     $configFile = GTS_ROOT . '/config/config.example.php';
 }
