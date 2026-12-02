@@ -1383,7 +1383,7 @@ Database::run(
 $pickerDinnerGateId = (int) Database::lastInsertId();
 for ($seatNo = 1; $seatNo <= 10; $seatNo++) {
     Database::run(
-        "INSERT INTO seats (gate_id, section_id, row_label, seat_number, accessible) VALUES (?, ?, 'A', ?, 0)",
+        "INSERT INTO seats (gate_id, section_id, row_label, seat_number, `accessible`) VALUES (?, ?, 'A', ?, 0)",
         [$pickerDinnerGateId, $pickerDinnerSectionId, $seatNo]
     );
 }

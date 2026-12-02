@@ -594,7 +594,7 @@ class Platform
                             $placeholders[] = '(?, ?, ?, ?, ?)';
                             array_push($params, ...$r);
                         }
-                        Database::run('INSERT INTO seats (gate_id, section_id, row_label, seat_number, accessible) VALUES ' . implode(',', $placeholders), $params);
+                        Database::run('INSERT INTO seats (gate_id, section_id, row_label, seat_number, `accessible`) VALUES ' . implode(',', $placeholders), $params);
                     }
                 }
             }

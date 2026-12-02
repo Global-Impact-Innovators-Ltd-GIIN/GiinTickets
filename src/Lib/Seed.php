@@ -74,7 +74,7 @@ class Seed
                 array_push($params, ...$r);
             }
             $db::run(
-                'INSERT INTO seats (gate_id, section_id, row_label, seat_number, accessible) VALUES ' . implode(',', $placeholders),
+                'INSERT INTO seats (gate_id, section_id, row_label, seat_number, `accessible`) VALUES ' . implode(',', $placeholders),
                 $params
             );
         }
