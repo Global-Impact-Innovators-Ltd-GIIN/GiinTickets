@@ -233,6 +233,43 @@ class Seats
         return $out;
     }
 
+    /**
+     * Live availability for one game: total seats at the game's venue,
+     * sold, held, refund blocked and available. The same counts the
+     * per gate summary reports, added up in four queries instead of
+     * three per gate, so a game card can show "X tickets left" without
+     * running the full summary for every game on the events page.
+     */
+    public static function gameAvailability(int $gameId, int $venueId): array
+    {
+        self::releaseExpiredHolds();
+        $total = (int) Database::fetchColumn(
+            "SELECT COALESCE(SUM(seat_count), 0) FROM gates WHERE venue_id = ?",
+            [$venueId]
+        );
+        $sold = (int) Database::fetchColumn(
+            "SELECT COUNT(*) FROM tickets t JOIN orders o ON o.id = t.order_id WHERE o.game_id = ? AND t.status IN ('valid','used')",
+            [$gameId]
+        );
+        $held = (int) Database::fetchColumn(
+            "SELECT COUNT(*) FROM holds WHERE game_id = ?",
+            [$gameId]
+        );
+        // Refund approved but not yet paid: the seat stays blocked, so
+        // it is neither sold nor available.
+        $blocked = (int) Database::fetchColumn(
+            "SELECT COUNT(*) FROM tickets t JOIN orders o ON o.id = t.order_id WHERE o.game_id = ? AND t.status = 'refunded'",
+            [$gameId]
+        );
+        return [
+            'total' => $total,
+            'sold' => $sold,
+            'held' => $held,
+            'blocked' => $blocked,
+            'available' => max(0, $total - $sold - $held - $blocked),
+        ];
+    }
+
     /** Count duplicate seat identities in a venue. Must be zero. A seat
      * identity is gate plus row plus seat number within the row, matching
      * the UNIQUE(gate_id, row_label, seat_number) index in Schema. */

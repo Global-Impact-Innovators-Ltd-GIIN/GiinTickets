@@ -97,21 +97,24 @@ class Seed
         }
 
         // Games: County Meet (published) and one hidden international match.
+        // The seeded fixtures are the football fixtures of the Meet: the
+        // 16:00 kickoff is the football slot. Kickball fixtures arrive
+        // through fixture import, which reads the sport from the file.
         $games = [
-            ['National County Sports Meet', 'Montserrado', 'MON', 'Nimba', 'NIM', '2026-12-05 16:00:00', 'Group stage', 'published', 1.0],
-            ['National County Sports Meet', 'Grand Bassa', 'GBA', 'Margibi', 'MAR', '2026-12-06 16:00:00', 'Group stage', 'published', 1.0],
-            ['National County Sports Meet', 'Rivercess', 'RIV', 'Sinoe', 'SIN', '2026-12-07 16:00:00', 'Group stage', 'published', 1.0],
-            ['National County Sports Meet', 'Lofa', 'LOF', 'Grand Gedeh', 'GGE', '2026-12-08 16:00:00', 'Group stage', 'published', 1.0],
-            ['National County Sports Meet', 'Montserrado', 'MON', 'Grand Bassa', 'GBA', '2026-12-12 16:00:00', 'Quarterfinal', 'published', 1.5],
-            ['National County Sports Meet', 'Montserrado', 'MON', 'Lofa', 'LOF', '2026-12-19 16:00:00', 'Semifinal', 'published', 2.0],
-            ['National County Sports Meet', 'Montserrado', 'MON', 'Nimba', 'NIM', '2026-12-27 16:00:00', 'Final', 'published', 3.0],
-            ['International Matches', 'Liberia', 'LIB', 'Sierra Leone', 'SLE', '2026-12-20 16:00:00', 'Friendly', 'hidden', 1.0],
+            ['National County Sports Meet', 'Montserrado', 'MON', 'Nimba', 'NIM', '2026-12-05 16:00:00', 'Group stage', 'published', 1.0, 'football'],
+            ['National County Sports Meet', 'Grand Bassa', 'GBA', 'Margibi', 'MAR', '2026-12-06 16:00:00', 'Group stage', 'published', 1.0, 'football'],
+            ['National County Sports Meet', 'Rivercess', 'RIV', 'Sinoe', 'SIN', '2026-12-07 16:00:00', 'Group stage', 'published', 1.0, 'football'],
+            ['National County Sports Meet', 'Lofa', 'LOF', 'Grand Gedeh', 'GGE', '2026-12-08 16:00:00', 'Group stage', 'published', 1.0, 'football'],
+            ['National County Sports Meet', 'Montserrado', 'MON', 'Grand Bassa', 'GBA', '2026-12-12 16:00:00', 'Quarterfinal', 'published', 1.5, 'football'],
+            ['National County Sports Meet', 'Montserrado', 'MON', 'Lofa', 'LOF', '2026-12-19 16:00:00', 'Semifinal', 'published', 2.0, 'football'],
+            ['National County Sports Meet', 'Montserrado', 'MON', 'Nimba', 'NIM', '2026-12-27 16:00:00', 'Final', 'published', 3.0, 'football'],
+            ['International Matches', 'Liberia', 'LIB', 'Sierra Leone', 'SLE', '2026-12-20 16:00:00', 'Friendly', 'hidden', 1.0, 'football'],
         ];
         $basePrices = ['Around the Field' => 500.00, 'Popular Stand' => 1000.00, 'Main Grandstand' => 1500.00, 'VIP Stand' => 2500.00];
         foreach ($games as $g) {
             $db::run(
-                "INSERT INTO games (league_id, workspace_id, venue_id, home_team, away_team, home_flag, away_flag, starts_at, stage, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [$leagues[$g[0]], $ministryId, $venueId, $g[1], $g[3], $g[2], $g[4], $g[5], $g[6], $g[7], $now]
+                "INSERT INTO games (league_id, workspace_id, venue_id, home_team, away_team, home_flag, away_flag, starts_at, stage, sport, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [$leagues[$g[0]], $ministryId, $venueId, $g[1], $g[3], $g[2], $g[4], $g[5], $g[6], $g[9], $g[7], $now]
             );
             $gameId = (int) $db::lastInsertId();
             foreach ($sections as $name => $sectionId) {
@@ -131,6 +134,10 @@ class Seed
             [$ministryId, 'resale_allowed', '1'],
             [$ministryId, 'transfer_allowed', '1'],
             [$ministryId, 'usd_rate_ld', '164.51'],
+            // About text for the hub. This is the Ministry's own
+            // description of the County Meet; other workspaces set
+            // their own about_text, or none at all.
+            [$ministryId, 'about_text', 'The Liberian National County Sports Meet is Liberia\'s premier annual inter-county sporting festival, inaugurated in 1956. Organised by the Ministry of Youth and Sports in partnership with the Ministry of Internal Affairs, it brings together teams from all 15 counties to promote national unity, peacebuilding, and reconciliation.'],
         ];
         foreach ($settings as $s) {
             $db::run("INSERT INTO settings (workspace_id, setting_key, setting_value) VALUES (?, ?, ?)", $s);

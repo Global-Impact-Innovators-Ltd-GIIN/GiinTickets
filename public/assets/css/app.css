@@ -412,3 +412,144 @@ details.fold summary .ic { color: var(--blue); }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.01ms !important; animation-delay: 0ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---- Buyer improvements: hero, game cards, teams, info strip,
+   buy steps, currency toggle, seat chips, share toast.
+   Liberia deep blue main, red accent, white backgrounds
+   (BLUEPRINT.md section 7). Mobile first, no horizontal
+   overflow. No em dashes or en dashes in this file. ---- */
+
+/* Hub hero: stadium photo under a dark overlay. */
+.hub-hero {
+  position: relative; overflow: hidden; border-radius: var(--radius);
+  margin: 14px 0; min-height: 240px; background: var(--blue-dark);
+  box-shadow: var(--shadow);
+}
+.hub-hero-img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; display: block;
+}
+.hub-hero-overlay {
+  position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(11, 42, 107, 0.35) 0%, rgba(11, 42, 107, 0.72) 65%, rgba(11, 42, 107, 0.88) 100%);
+}
+.hub-hero-content { position: relative; z-index: 1; padding: 28px 20px; color: #fff; }
+.hero-season {
+  margin: 0 0 6px; font-size: 13px; font-weight: 800; letter-spacing: 2px;
+  text-transform: uppercase; color: var(--gold);
+}
+.hero-title { margin: 0 0 12px; font-size: clamp(26px, 6vw, 40px); color: #fff; line-height: 1.15; }
+.hero-pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.hero-pill {
+  display: inline-block; padding: 6px 14px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16); border: 1px solid rgba(255, 255, 255, 0.45);
+  color: #fff; font-size: 13.5px; font-weight: 700;
+}
+.hero-ctas { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; }
+.btn-outline-light { background: transparent; border: 1px solid rgba(255, 255, 255, 0.85); color: #fff; }
+.btn-outline-light:hover { background: rgba(255, 255, 255, 0.14); }
+
+/* Game day cards: grid on wide screens, one column on phones. */
+.game-grid { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 12px; }
+@media (min-width: 720px) { .game-grid { grid-template-columns: repeat(2, 1fr); } }
+.game-card-media {
+  position: relative; display: block; height: 120px; border-radius: 10px;
+  overflow: hidden; margin-bottom: 10px; background: linear-gradient(135deg, var(--blue) 0%, var(--blue-dark) 100%);
+}
+.game-card-media .game-photo {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  max-height: none; margin: 0; border-radius: 0; object-fit: cover;
+}
+.game-media-fallback {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 14px;
+}
+.game-media-fallback .flag-img { width: 52px; height: 40px; }
+.game-media-vs { color: #fff; font-weight: 900; font-size: 16px; }
+.game-date-badge {
+  position: absolute; top: 10px; left: 10px; z-index: 2;
+  background: var(--blue); color: #fff; font-size: 13px; font-weight: 800;
+  padding: 6px 10px; border-radius: 8px; border-bottom: 3px solid var(--red);
+}
+.game-card-foot {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+  font-size: 14px;
+}
+.game-left { font-weight: 700; }
+.game-from { font-weight: 800; color: var(--blue); text-align: right; }
+.game-card-btn { display: flex; width: 100%; margin-top: 10px; }
+
+/* Sport toggle: same chips as the date filter. */
+.sport-toggle { margin: 12px 0 0; }
+
+/* Teams section on the hub. */
+.teams-section { margin-top: 24px; }
+.teams-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+@media (min-width: 720px) { .teams-grid { grid-template-columns: repeat(3, 1fr); } }
+@media (min-width: 1024px) { .teams-grid { grid-template-columns: repeat(5, 1fr); } }
+.team-card {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 14px 8px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); box-shadow: var(--shadow); text-align: center;
+}
+.team-flag .flag-img { width: 48px; height: 36px; }
+.team-name { font-weight: 800; font-size: 15px; }
+.team-next { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+.team-next a { color: var(--blue); }
+
+/* About and sponsor sections on the hub. */
+.about-section { margin-top: 24px; }
+.sponsor-strip { margin-top: 16px; }
+.sponsor-line { display: flex; align-items: center; gap: 12px; font-size: 17px; font-weight: 700; }
+.sponsor-logo { height: 56px; width: auto; max-width: 180px; object-fit: contain; }
+
+/* Event info strip: horizontal chips under the event hero. */
+.info-strip { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.info-chip {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  max-width: 100%;
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface-muted); font-size: 13.5px; font-weight: 600;
+}
+.info-chip .ic { width: 15px; height: 15px; color: var(--blue); flex-shrink: 0; }
+.info-chip a { color: var(--blue); font-weight: 700; white-space: nowrap; }
+
+/* Buy progress: Seats, Details, Pay, Done. */
+.buy-steps {
+  display: flex; list-style: none; margin: 14px 0; padding: 0; gap: 4px;
+}
+.buy-steps li {
+  flex: 1; text-align: center; padding: 8px 4px; font-size: 13px; font-weight: 700;
+  color: var(--muted); border-bottom: 3px solid var(--border);
+}
+.buy-steps li.active { color: var(--blue); border-color: var(--blue); }
+.buy-steps li.done { color: var(--green); border-color: var(--green); }
+
+/* Currency toggle on the seat picking and checkout pages. */
+.currency-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.currency-toggle button {
+  padding: 6px 16px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface-muted); font-weight: 700; font-size: 14px;
+}
+.currency-toggle button.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+
+/* Selected seats as removable chips. */
+.seat-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.seat-chips:empty { display: none; }
+.seat-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: 999px;
+  background: var(--blue); color: #fff; font-size: 13px; font-weight: 700;
+}
+.chip-x {
+  background: none; border: none; color: #fff; font-weight: 900;
+  font-size: 15px; line-height: 1; padding: 0 2px;
+}
+
+/* Share toast, bottom centre above the bottom nav. */
+.toast {
+  position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%);
+  z-index: 200; background: var(--blue-dark); color: #fff;
+  font-size: 14px; font-weight: 700; padding: 10px 18px; border-radius: 999px;
+  box-shadow: var(--shadow); max-width: calc(100vw - 24px); text-align: center;
+}

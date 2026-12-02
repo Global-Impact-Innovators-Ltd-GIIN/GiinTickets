@@ -1927,6 +1927,321 @@ Database::run("DELETE FROM venues WHERE id = ?", [$pickerDinnerVenueId]);
 Database::run("DELETE FROM leagues WHERE id = ?", [$pickerDinnerLeagueId]);
 Database::run("DELETE FROM workspaces WHERE id = ?", [$pickerDinnerWsId]);
 
+// 56. Hub hero: stadium photo, season, tournament title, live game day
+// and team counts, and both calls to action. A workspace with no
+// published games keeps the plain hub with no hero.
+try {
+    $savedGet56 = $_GET;
+    $savedWs56 = $_SESSION['gts_ws_id'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    unset($_GET['date'], $_GET['buy'], $_GET['sport']);
+    $heroDays = (int) Database::fetchColumn(
+        "SELECT COUNT(DISTINCT DATE(g.starts_at)) FROM games g JOIN leagues l ON l.id = g.league_id WHERE g.status = 'published' AND l.status = 'published' AND g.workspace_id = ?",
+        [(int) $workspace['id']]
+    );
+    $heroHub = Buyer::hub();
+    $heroOk = str_contains($heroHub, 'stadium-hero.jpg')
+        && str_contains($heroHub, 'Season 2026/2027')
+        && str_contains($heroHub, 'National County Sports Meet')
+        && str_contains($heroHub, $heroDays . ' game days')
+        && str_contains($heroHub, '15 teams')
+        && str_contains($heroHub, 'Get tickets')
+        && str_contains($heroHub, 'Meet the teams')
+        && str_contains($heroHub, 'index.php?page=events')
+        && str_contains($heroHub, '#teams');
+    // The sample workspace has no published games: no hero there.
+    $_SESSION['gts_ws_id'] = (int) $seed['sample_workspace_id'];
+    $sampleHub = Buyer::hub();
+    $heroOk = $heroOk && !str_contains($sampleHub, 'hub-hero');
+    $_GET = $savedGet56;
+    if ($savedWs56 === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWs56;
+    }
+    gts_step('hub hero with live counts', $heroOk, $heroDays . ' game days, 15 teams, no hero without games');
+} catch (\Throwable $e) {
+    gts_step('hub hero with live counts', false, $e->getMessage());
+}
+
+// 57. Game day cards: date badge, date time and venue line, live
+// tickets left and from price in both currencies, Choose seats button.
+try {
+    $savedGet57 = $_GET;
+    $savedWs57 = $_SESSION['gts_ws_id'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    unset($_GET['date'], $_GET['buy'], $_GET['sport']);
+    $cardGame = Database::fetch("SELECT * FROM games WHERE id = ? LIMIT 1", [$gameId]);
+    $cardBadge = date('D j M', strtotime((string) $cardGame['starts_at']));
+    $cardAvail = Seats::gameAvailability($gameId, $venueId);
+    $cardFromUsd = Helpers::moneyUsd(500.00, 164.51);
+    $eventsHtml = Buyer::events();
+    $_GET = $savedGet57;
+    if ($savedWs57 === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWs57;
+    }
+    $cardOk = str_contains($eventsHtml, 'game-date-badge')
+        && str_contains($eventsHtml, $cardBadge)
+        && str_contains($eventsHtml, number_format((int) $cardAvail['available']) . ' tickets left')
+        && str_contains($eventsHtml, 'From L$500.00 (' . $cardFromUsd . ')')
+        && str_contains($eventsHtml, 'Choose seats')
+        && str_contains($eventsHtml, 'SKD Sports Complex, Paynesville, Monrovia');
+    gts_step('game day cards with live counts', $cardOk, $cardBadge . ', ' . number_format((int) $cardAvail['available']) . ' tickets left, from L$500.00 (' . $cardFromUsd . ')');
+} catch (\Throwable $e) {
+    gts_step('game day cards with live counts', false, $e->getMessage());
+}
+
+// 58. Sport toggle and fixture import sport detection: a kickball line
+// parses as kickball without the label landing in a team name, and the
+// toggle filters the cards and keeps the chosen filter visible.
+$kickballGameId = 0;
+try {
+    $kickballAt = gmdate('Y-m-d H:i:s', time() + 30 * 86400);
+    $kickballDate = substr($kickballAt, 0, 10);
+    $kickballTime = substr($kickballAt, 11, 5);
+    $parsedSport = FixtureImport::parseFixture("Kickball: Bomi vs Bong, {$kickballDate} {$kickballTime}, SKD Sports Complex\nFootball: Montserrado vs Nimba, 2027-02-02 16:00, SKD Sports Complex");
+    $parseOk = count($parsedSport['games']) === 2
+        && $parsedSport['games'][0]['home'] === 'Bomi' && $parsedSport['games'][0]['sport'] === 'kickball' && $parsedSport['games'][0]['date'] === $kickballDate
+        && $parsedSport['games'][1]['home'] === 'Montserrado' && $parsedSport['games'][1]['sport'] === 'football';
+    // Insert the kickball game published, so the toggle has something
+    // to filter on, with the same section prices as a group game.
+    $ncsmLeague = (int) ($seed['leagues']['National County Sports Meet'] ?? 0);
+    Database::run(
+        "INSERT INTO games (league_id, workspace_id, venue_id, home_team, away_team, home_flag, away_flag, starts_at, stage, sport, status, created_at) VALUES (?, ?, ?, 'Bomi', 'Bong', 'BOM', 'BON', ?, 'Group stage', 'kickball', 'published', ?)",
+        [$ncsmLeague, (int) $workspace['id'], $venueId, $kickballAt, Database::now()]
+    );
+    $kickballGameId = (int) Database::lastInsertId();
+    foreach ($seed['sections'] as $sectionName => $sectionId) {
+        $kickballPrice = ['Around the Field' => 500.00, 'Popular Stand' => 1000.00, 'Main Grandstand' => 1500.00, 'VIP Stand' => 2500.00][$sectionName] ?? 500.00;
+        Database::run("INSERT INTO game_sections (game_id, section_id, price, currency) VALUES (?, ?, ?, 'LD')", [$kickballGameId, (int) $sectionId, $kickballPrice]);
+    }
+    $savedGet58 = $_GET;
+    $savedWs58 = $_SESSION['gts_ws_id'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    $_GET['sport'] = 'kickball';
+    unset($_GET['date'], $_GET['buy']);
+    $kickHtml = Buyer::events();
+    $_GET['sport'] = 'football';
+    $footHtml = Buyer::events();
+    $_GET = $savedGet58;
+    if ($savedWs58 === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWs58;
+    }
+    $toggleOk = $parseOk
+        && str_contains($kickHtml, 'Bomi')
+        && str_contains($kickHtml, 'Bong')
+        && !str_contains($kickHtml, 'Montserrado')
+        && str_contains($kickHtml, 'class="date-chip active" href="index.php?page=events&amp;sport=kickball" data-tip="Kickball games only">Kickball</a>')
+        && str_contains($footHtml, 'Montserrado')
+        && !str_contains($footHtml, 'Bomi')
+        && str_contains($footHtml, 'class="date-chip active" href="index.php?page=events&amp;sport=football" data-tip="Football games only">Football</a>');
+    gts_step('sport toggle and fixture sport detection', $toggleOk, 'kickball line parses as kickball, toggle filters both ways');
+} catch (\Throwable $e) {
+    gts_step('sport toggle and fixture sport detection', false, $e->getMessage());
+}
+
+// 59. Teams section on the hub: all 15 counties with flags, and the
+// next fixture only for a county that has one coming.
+try {
+    $savedGet59 = $_GET;
+    $savedWs59 = $_SESSION['gts_ws_id'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    unset($_GET['date'], $_GET['buy'], $_GET['sport']);
+    $teamsHub = Buyer::hub();
+    $_GET = $savedGet59;
+    if ($savedWs59 === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWs59;
+    }
+    $countyNames = ['Bomi', 'Bong', 'Gbarpolu', 'Grand Bassa', 'Grand Cape Mount', 'Grand Gedeh', 'Grand Kru', 'Lofa', 'Margibi', 'Maryland', 'Montserrado', 'Nimba', 'Rivercess', 'River Gee', 'Sinoe'];
+    $allCounties = true;
+    foreach ($countyNames as $countyName) {
+        $allCounties = $allCounties && str_contains($teamsHub, 'data-county="' . $countyName . '"');
+    }
+    $bomiCard = '';
+    if (preg_match('/<div class="team-card" data-county="Bomi">(.*?)<\/div>/s', $teamsHub, $mBomi)) {
+        $bomiCard = $mBomi[1];
+    }
+    $kruCard = '';
+    if (preg_match('/<div class="team-card" data-county="Grand Kru">(.*?)<\/div>/s', $teamsHub, $mKru)) {
+        $kruCard = $mKru[1];
+    }
+    $teamsOk = str_contains($teamsHub, 'Meet the teams')
+        && $allCounties
+        && str_contains($bomiCard, 'Next:')
+        && str_contains($bomiCard, 'Bomi vs Bong')
+        && str_contains($bomiCard, 'assets/img/flags/bom.png')
+        && $kruCard !== '' && !str_contains($kruCard, 'Next:');
+    gts_step('teams section with next fixtures', $teamsOk, '15 counties, Bomi shows its next game, Grand Kru shows no Next line');
+} catch (\Throwable $e) {
+    gts_step('teams section with next fixtures', false, $e->getMessage());
+}
+
+// 60. About section from the workspace setting, and the sponsor strip
+// only when a sponsor is configured. A workspace with no about text
+// shows no About section.
+try {
+    $savedGet60 = $_GET;
+    $savedWs60 = $_SESSION['gts_ws_id'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    unset($_GET['date'], $_GET['buy'], $_GET['sport']);
+    $aboutHub = Buyer::hub();
+    Database::run("INSERT INTO settings (workspace_id, setting_key, setting_value) VALUES (?, 'sponsor_name', 'Smoke Sponsor')", [(int) $workspace['id']]);
+    $sponsorHub = Buyer::hub();
+    Database::run("DELETE FROM settings WHERE workspace_id = ? AND setting_key = 'sponsor_name'", [(int) $workspace['id']]);
+    $noSponsorHub = Buyer::hub();
+    $_SESSION['gts_ws_id'] = (int) $seed['sample_workspace_id'];
+    $sampleHub60 = Buyer::hub();
+    $_GET = $savedGet60;
+    if ($savedWs60 === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWs60;
+    }
+    $aboutOk = str_contains($aboutHub, 'about-section')
+        && str_contains($aboutHub, 'About National County Sports Meet')
+        && str_contains($aboutHub, 'premier annual inter-county sporting festival')
+        && str_contains($aboutHub, '1956')
+        && str_contains($sponsorHub, 'sponsor-strip')
+        && str_contains($sponsorHub, 'Smoke Sponsor')
+        && !str_contains($noSponsorHub, 'sponsor-strip')
+        && !str_contains($sampleHub60, 'about-section');
+    gts_step('about section and sponsor strip', $aboutOk, 'about text from the setting, sponsor strip only when configured');
+} catch (\Throwable $e) {
+    gts_step('about section and sponsor strip', false, $e->getMessage());
+}
+
+// 61. Event info strip, currency toggle, seat chips and live total:
+// the strip shows date, venue with Get directions and the organiser,
+// and the Gates open chip only once a gates open time is set.
+try {
+    $savedGet61 = $_GET;
+    $savedWs61 = $_SESSION['gts_ws_id'] ?? null;
+    $savedBuy61 = $_SESSION['gts_buy'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    $_GET['game_id'] = (string) $gameId;
+    unset($_GET['view'], $_GET['side'], $_GET['date'], $_GET['buy'], $_GET['sport']);
+    Database::run("UPDATE games SET gates_open_at = '2026-12-05 14:00:00' WHERE id = ?", [$gameId]);
+    $gameWithGates = Buyer::gamePage();
+    Database::run("UPDATE games SET gates_open_at = NULL WHERE id = ?", [$gameId]);
+    $gameNoGates = Buyer::gamePage();
+    // Seat picking page for Gate 1, two seats, around the field.
+    $gate1Id = (int) ($seed['gates'][1] ?? 0);
+    $_SESSION['gts_buy'] = ['game_id' => $gameId, 'gate_id' => $gate1Id, 'count' => 2, 'type' => 'around_field'];
+    $_GET['gate_id'] = (string) $gate1Id;
+    $seatsHtml = Buyer::seatsPage();
+    // Checkout page with one held seat.
+    $gateSeats = Seats::gateSeats($gameId, $gate1Id, session_id());
+    $freeSeat = null;
+    foreach ($gateSeats as $candidate) {
+        if ($candidate['state'] === 'available') {
+            $freeSeat = (int) $candidate['id'];
+            break;
+        }
+    }
+    $checkoutOk = false;
+    if ($freeSeat !== null) {
+        Seats::holdSeats(session_id(), $gameId, [$freeSeat]);
+        $_SESSION['gts_buy'] = ['game_id' => $gameId, 'gate_id' => $gate1Id, 'count' => 1, 'type' => 'around_field', 'seat_ids' => [$freeSeat], 'expires_at' => gmdate('Y-m-d H:i:s', time() + 600)];
+        $checkoutHtml = Buyer::checkoutPage();
+        $checkoutOk = str_contains($checkoutHtml, 'buy-steps')
+            && str_contains($checkoutHtml, 'data-currency')
+            && str_contains($checkoutHtml, 'Get directions')
+            && str_contains($checkoutHtml, 'money-dual')
+            && str_contains($checkoutHtml, 'Pay <span class="money-dual"');
+        Seats::releaseHolds(session_id(), $gameId);
+    }
+    $_GET = $savedGet61;
+    if ($savedWs61 === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWs61;
+    }
+    if ($savedBuy61 === null) {
+        unset($_SESSION['gts_buy']);
+    } else {
+        $_SESSION['gts_buy'] = $savedBuy61;
+    }
+    $stripOk = str_contains($gameWithGates, 'Gates open 2:00 PM')
+        && str_contains($gameWithGates, 'Get directions')
+        && str_contains($gameWithGates, 'google.com/maps')
+        && str_contains($gameWithGates, 'Ministry of Youth and Sports Liberia')
+        && !str_contains($gameNoGates, 'Gates open');
+    $seatsOk = str_contains($seatsHtml, 'buy-steps')
+        && str_contains($seatsHtml, 'data-currency')
+        && str_contains($seatsHtml, 'pickedChips')
+        && str_contains($seatsHtml, 'pickedCount')
+        && str_contains($seatsHtml, 'pickedTotal')
+        && str_contains($seatsHtml, 'money-dual')
+        && str_contains($seatsHtml, 'Up to 10 tickets per order')
+        && str_contains($seatsHtml, 'Get directions');
+    gts_step('event info strip, currency toggle, seat chips', $stripOk && $seatsOk && $checkoutOk, 'strip with directions and organiser, toggle and chips on seat picking, dual currency at checkout');
+} catch (\Throwable $e) {
+    gts_step('event info strip, currency toggle, seat chips', false, $e->getMessage());
+}
+
+// 62. Buy progress, Share button and the per order limit: the four
+// steps read Seats, Details, Pay, Done across the buy flow, the event
+// page carries a Share button with the event link, and the limit is
+// stated on the event and count pages.
+try {
+    $savedGet62 = $_GET;
+    $savedWs62 = $_SESSION['gts_ws_id'] ?? null;
+    $savedBuy62 = $_SESSION['gts_buy'] ?? null;
+    $_SESSION['gts_ws_id'] = (int) $workspace['id'];
+    $_GET['game_id'] = (string) $gameId;
+    unset($_GET['view'], $_GET['side'], $_GET['date'], $_GET['buy'], $_GET['sport']);
+    $gameHtml62 = Buyer::gamePage();
+    $gate1Id62 = (int) ($seed['gates'][1] ?? 0);
+    $_GET['gate_id'] = (string) $gate1Id62;
+    $countHtml = Buyer::countPage();
+    // Pending order for the Pay step, and the first paid order for Done.
+    Database::run(
+        "INSERT INTO orders (order_code, buyer_name, buyer_email, buyer_phone, game_id, total_amount, currency, payment_method, payment_ref, status, created_at) VALUES ('SMOKE-PEND-1', 'Smoke Fan', 'smoke@example.com', '0770000000', ?, 500.00, 'LD', 'ussd', NULL, 'pending', ?)",
+        [$gameId, Database::now()]
+    );
+    $pendingOrderId = (int) Database::lastInsertId();
+    $_GET['order_id'] = (string) $pendingOrderId;
+    $pendingHtml = Buyer::pendingPage();
+    $paidOrder = Database::fetch("SELECT id FROM orders WHERE status = 'paid' ORDER BY id LIMIT 1");
+    $issuedOk = false;
+    if ($paidOrder !== null) {
+        $_GET['order_id'] = (string) $paidOrder['id'];
+        $issuedHtml = Buyer::issuedPage();
+        $issuedOk = str_contains($issuedHtml, 'buy-steps')
+            && str_contains($issuedHtml, '<li class="done">Seats</li>')
+            && str_contains($issuedHtml, '<li class="active">Done</li>');
+    }
+    $_GET = $savedGet62;
+    if ($savedWs62 === null) {
+        unset($_SESSION['gts_ws_id']);
+    } else {
+        $_SESSION['gts_ws_id'] = $savedWs62;
+    }
+    if ($savedBuy62 === null) {
+        unset($_SESSION['gts_buy']);
+    } else {
+        $_SESSION['gts_buy'] = $savedBuy62;
+    }
+    $flowOk = str_contains($gameHtml62, 'buy-steps')
+        && str_contains($gameHtml62, '<li class="active">Seats</li>')
+        && str_contains($gameHtml62, 'data-share-url="http://localhost:8000/index.php?page=game&amp;game_id=' . $gameId . '"')
+        && str_contains($gameHtml62, 'Up to 10 tickets per order')
+        && str_contains($countHtml, 'buy-steps')
+        && str_contains($countHtml, 'Up to 10 tickets per order')
+        && str_contains($pendingHtml, 'buy-steps')
+        && str_contains($pendingHtml, '<li class="active">Pay</li>')
+        && $issuedOk;
+    gts_step('buy progress, share button, per order limit', $flowOk, 'Seats active on the event page, Pay active while waiting, Done active on the issued ticket');
+} catch (\Throwable $e) {
+    gts_step('buy progress, share button, per order limit', false, $e->getMessage());
+}
+
 foreach ($results as $line) {
     echo $line . "\n";
 }

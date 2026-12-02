@@ -176,9 +176,10 @@ dashes anywhere in user facing copy or docs.
   `detectType($filename)`, `extractText($path, $type)` (throws
   RuntimeException for .doc with a save as .docx message),
   `parseFixture($text)` returns `['games','skipped']` where each game is
-  `['home','away','date','time','venue','stage','raw']`,
+  `['home','away','date','time','venue','stage','sport','raw']`, sport
+  football, kickball or null when the line names no sport,
   `defaultPrices()`, `generate($workspaceId, $leagueId, $venueId, $games)`
-  inserts hidden games with per section prices, returns inserted ids.
+  inserts hidden games with per section prices and the sport, returns inserted ids.
 - `GTS\Lib\Analytics`: `totals($workspaceId)`,
   `salesByPeriod($workspaceId, $period, $from, $to)` with period minute,
   hour, day, week or month, `revenueByMethod($workspaceId, $from, $to)`,

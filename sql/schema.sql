@@ -116,8 +116,11 @@ CREATE TABLE IF NOT EXISTS `games` (
   `away_team` VARCHAR(100) NOT NULL,
   `home_flag` VARCHAR(10) NULL,
   `away_flag` VARCHAR(10) NULL,
+  `photo_path` VARCHAR(255) NULL,
   `starts_at` DATETIME NOT NULL,
+  `gates_open_at` DATETIME NULL,
   `stage` VARCHAR(50) NOT NULL DEFAULT 'Group stage',
+  `sport` VARCHAR(20) NULL,
   `status` VARCHAR(20) NOT NULL DEFAULT 'hidden',
   `created_at` DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

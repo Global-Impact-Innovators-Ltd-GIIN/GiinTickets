@@ -32,6 +32,13 @@ class Buyer
     ];
 
     /**
+     * Tickets per order, the enforced limit. The count step clamps to
+     * this number, and the event and seat pages state it up front.
+     * Change the limit here and every display follows it.
+     */
+    private const MAX_TICKETS_PER_ORDER = 10;
+
+    /**
      * Payment methods offered at checkout, after the Platform Owner test
      * mode toggles in Settings. MTN, Orange and Card follow their toggle;
      * Other Mobile Money and USSD are always offered.
@@ -50,6 +57,294 @@ class Buyer
             }
         }
         return $labels;
+    }
+
+    // ---------- hub, currency and buy flow helpers ----------
+
+    /** One workspace setting value, or null when it is not set. */
+    private static function workspaceSetting(string $key): ?string
+    {
+        $row = Database::fetch(
+            "SELECT setting_value FROM settings WHERE workspace_id = ? AND setting_key = ? LIMIT 1",
+            [self::chosenWorkspaceId(), $key]
+        );
+        return $row === null ? null : (string) $row['setting_value'];
+    }
+
+    /** Liberian dollars per US$1 for this workspace, 0 when no rate
+     * is configured. Prices are stored in L$, US$ is derived from it. */
+    private static function workspaceRate(): float
+    {
+        return (float) (self::workspaceSetting('usd_rate_ld') ?? 0);
+    }
+
+    /** One amount in both currencies: "L$500.00 ($3.04)". L$ only
+     * when no rate is configured, never a guessed conversion. */
+    private static function moneyBoth(float $ld, float $rate): string
+    {
+        if ($rate <= 0) {
+            return Helpers::money($ld);
+        }
+        return Helpers::money($ld) . ' (' . Helpers::moneyUsd($ld, $rate) . ')';
+    }
+
+    /**
+     * One amount as a switchable span: the currency toggle flips
+     * every .money-dual span on the page between its L$ and US$
+     * text. The page shows L$ until the buyer picks US$.
+     */
+    private static function moneyDual(float $ld, float $rate): string
+    {
+        $ldText = Helpers::money($ld);
+        $usdText = $rate > 0 ? Helpers::moneyUsd($ld, $rate) : $ldText;
+        return '<span class="money-dual" data-ld="' . Helpers::esc($ldText) . '" data-usd="' . Helpers::esc($usdText) . '">' . Helpers::esc($ldText) . '</span>';
+    }
+
+    /** "2026/27" reads "2026/2027" on screen. A season already in
+     * long form is left alone. */
+    private static function seasonLabel(?string $season): string
+    {
+        if ($season === null || $season === '') {
+            return '';
+        }
+        if (preg_match('/^(\d{4})\/(\d{2})$/', $season, $m)) {
+            return $m[1] . '/' . (2000 + (int) $m[2]);
+        }
+        return $season;
+    }
+
+    /** League of the next published game: the tournament the hero
+     * and the About section name. Null when nothing is published. */
+    private static function heroLeague(): ?array
+    {
+        return Database::fetch(
+            "SELECT l.name, l.season FROM games g JOIN leagues l ON l.id = g.league_id"
+            . " WHERE g.status = 'published' AND l.status = 'published' AND g.workspace_id = ? ORDER BY g.starts_at LIMIT 1",
+            [self::chosenWorkspaceId()]
+        );
+    }
+
+    /** Live hero counts: distinct game days and county teams. */
+    private static function heroCounts(): array
+    {
+        $days = (int) Database::fetchColumn(
+            "SELECT COUNT(DISTINCT DATE(g.starts_at)) FROM games g JOIN leagues l ON l.id = g.league_id"
+            . " WHERE g.status = 'published' AND l.status = 'published' AND g.workspace_id = ?",
+            [self::chosenWorkspaceId()]
+        );
+        $teams = (int) Database::fetchColumn(
+            "SELECT COUNT(*) FROM flags WHERE code <> 'SLE'"
+        );
+        return ['days' => $days, 'teams' => $teams];
+    }
+
+    /**
+     * Hero for the hub: the stadium photo under a dark overlay, the
+     * season, the tournament title, live game day and team counts,
+     * and two calls to action. Shown only when the workspace has a
+     * published game; a workspace with no games keeps the plain hub.
+     */
+    private static function hubHero(): string
+    {
+        $league = self::heroLeague();
+        if ($league === null) {
+            return '';
+        }
+        $counts = self::heroCounts();
+        $season = self::seasonLabel($league['season'] ?? null);
+        $days = $counts['days'];
+        $teams = $counts['teams'];
+        return '<section class="hub-hero" aria-label="' . Helpers::esc($league['name']) . '">'
+            . '<img class="hub-hero-img" src="assets/img/stadium-hero.jpg" alt="SKD Sports Complex under floodlights at night">'
+            . '<div class="hub-hero-overlay"></div>'
+            . '<div class="hub-hero-content">'
+            . ($season !== '' ? '<p class="hero-season">Season ' . Helpers::esc($season) . '</p>' : '')
+            . '<h2 class="hero-title">' . Helpers::esc($league['name']) . '</h2>'
+            . '<p class="hero-pills">'
+            . '<span class="hero-pill">' . $days . ' game day' . ($days === 1 ? '' : 's') . '</span>'
+            . '<span class="hero-pill">' . $teams . ' teams</span>'
+            . '</p>'
+            . '<p class="hero-ctas">'
+            . '<a class="btn btn-red" href="index.php?page=events" data-tip="See the games and buy tickets">Get tickets</a> '
+            . '<a class="btn btn-outline-light" href="#teams" data-tip="See all the county teams">Meet the teams</a>'
+            . '</p>'
+            . '</div>'
+            . '</section>';
+    }
+
+    /**
+     * Teams section for the hub: every Liberian county with its flag
+     * and its next fixture from the published games. A county with no
+     * upcoming fixture shows no Next line, never an invented one.
+     * Shown only when the workspace has a published game.
+     */
+    private static function teamsSection(): string
+    {
+        if (self::heroLeague() === null) {
+            return '';
+        }
+        $counties = Database::fetchAll(
+            "SELECT code, name FROM flags WHERE code <> 'SLE' ORDER BY name"
+        );
+        if (empty($counties)) {
+            return '';
+        }
+        $upcoming = Database::fetchAll(
+            "SELECT g.* FROM games g JOIN leagues l ON l.id = g.league_id"
+            . " WHERE g.status = 'published' AND l.status = 'published' AND g.workspace_id = ? AND g.starts_at >= ? ORDER BY g.starts_at",
+            [self::chosenWorkspaceId(), Database::now()]
+        );
+        $nextByCounty = [];
+        foreach ($upcoming as $game) {
+            foreach ([(string) $game['home_team'], (string) $game['away_team']] as $team) {
+                if (!isset($nextByCounty[$team])) {
+                    $nextByCounty[$team] = $game;
+                }
+            }
+        }
+        $cards = '';
+        foreach ($counties as $county) {
+            $name = (string) $county['name'];
+            $flag = Layout::flagBadge((string) $county['code']);
+            $next = $nextByCounty[$name] ?? null;
+            $nextLine = '';
+            if ($next !== null) {
+                $when = date('D j M, g:i A', strtotime($next['starts_at']));
+                $nextLine = '<span class="team-next">Next: <a href="index.php?page=game&amp;game_id=' . (int) $next['id'] . '" data-tip="See this game">'
+                    . Helpers::esc($next['home_team']) . ' vs ' . Helpers::esc($next['away_team']) . ', ' . Helpers::esc($when) . '</a></span>';
+            }
+            $cards .= '<div class="team-card" data-county="' . Helpers::esc($name) . '">'
+                . '<span class="team-flag">' . $flag . '</span>'
+                . '<span class="team-name">' . Helpers::esc($name) . '</span>'
+                . $nextLine
+                . '</div>';
+        }
+        return '<section id="teams" class="teams-section" aria-label="Meet the teams">'
+            . '<h2>Meet the teams</h2>'
+            . '<p class="muted">' . count($counties) . ' counties, each with its next game.</p>'
+            . '<div class="teams-grid">' . $cards . '</div>'
+            . '</section>';
+    }
+
+    /**
+     * About section for the hub, from the workspace setting
+     * about_text. No setting means no section, never a guess at
+     * what the workspace is about.
+     */
+    private static function aboutSection(): string
+    {
+        $text = self::workspaceSetting('about_text');
+        if ($text === null || trim($text) === '') {
+            return '';
+        }
+        $league = self::heroLeague();
+        $heading = $league !== null ? 'About ' . $league['name'] : 'About';
+        return '<section class="card about-section" aria-label="About">'
+            . '<h2>' . Helpers::esc($heading) . '</h2>'
+            . '<p>' . Helpers::esc($text) . '</p>'
+            . '</section>';
+    }
+
+    /**
+     * Sponsor strip for the hub: the workspace sponsor, logo and
+     * name, only when a sponsor is configured. No sponsor means no
+     * strip, never an invented one.
+     */
+    private static function sponsorSection(): string
+    {
+        $name = self::workspaceSetting('sponsor_name');
+        if ($name === null || trim($name) === '') {
+            return '';
+        }
+        $logo = self::workspaceSetting('sponsor_logo');
+        $mark = ($logo !== null && trim($logo) !== '')
+            ? '<img class="sponsor-logo" src="' . Helpers::esc($logo) . '" alt="' . Helpers::esc($name) . ' logo">'
+            : '';
+        return '<section class="card sponsor-strip" aria-label="Partners">'
+            . '<h2>Partners</h2>'
+            . '<p class="sponsor-line">' . $mark . '<span>' . Helpers::esc($name) . '</span></p>'
+            . '</section>';
+    }
+
+    /**
+     * Event details as a horizontal strip of chips: date, kickoff,
+     * gates open when the time is known, venue with Get directions,
+     * and the organiser. The same strip repeats on the seat picking
+     * and checkout pages, so the buyer sees the details while buying.
+     */
+    private static function eventInfoStrip(array $game): string
+    {
+        $venueName = (string) ($game['venue_name'] ?? '');
+        $venueCity = (string) ($game['venue_city'] ?? '');
+        $venueLabel = trim($venueName . ($venueCity !== '' ? ', ' . $venueCity : ''));
+        $directions = 'https://www.google.com/maps/search/?api=1&query=' . urlencode($venueLabel);
+        $ws = self::workspaceForGame($game);
+        $organiser = $ws !== null ? (string) $ws['name'] : '';
+        $date = date('D, j M Y', strtotime($game['starts_at']));
+        $time = date('g:i A', strtotime($game['starts_at']));
+        $chips = '<span class="info-chip">' . Layout::icon('calendar') . Helpers::esc($date) . '</span>'
+            . '<span class="info-chip">' . Layout::icon('clock') . 'Kickoff ' . Helpers::esc($time) . '</span>';
+        if (!empty($game['gates_open_at'])) {
+            $chips .= '<span class="info-chip">' . Layout::icon('gate') . 'Gates open ' . Helpers::esc(date('g:i A', strtotime($game['gates_open_at']))) . '</span>';
+        }
+        $chips .= '<span class="info-chip">' . Layout::icon('venue') . Helpers::esc($venueLabel)
+            . ' <a href="' . Helpers::esc($directions) . '" target="_blank" rel="noopener" data-tip="Open this venue in Google Maps">Get directions</a></span>';
+        if ($organiser !== '') {
+            $chips .= '<span class="info-chip">' . Layout::icon('users') . Helpers::esc($organiser) . '</span>';
+        }
+        return '<div class="info-strip" aria-label="Event details">' . $chips . '</div>';
+    }
+
+    /**
+     * The four buy steps: Seats, Details, Pay, Done. The step the
+     * buyer is on is active, earlier steps are done. The game, side,
+     * count and seats pages are step 1, checkout is step 2, waiting
+     * for payment is step 3, the issued ticket is step 4.
+     */
+    private static function buySteps(int $current): string
+    {
+        $steps = ['Seats', 'Details', 'Pay', 'Done'];
+        $out = '<ol class="buy-steps" aria-label="Buy steps">';
+        foreach ($steps as $i => $label) {
+            $n = $i + 1;
+            $cls = $n < $current ? ' class="done"' : ($n === $current ? ' class="active"' : '');
+            $out .= '<li' . $cls . '>' . Helpers::esc($label) . '</li>';
+        }
+        return $out . '</ol>';
+    }
+
+    /**
+     * L$ and US$ toggle for the seat picking and checkout pages.
+     * Prices are stored in L$; the toggle flips every .money-dual
+     * amount on the page to US$ at the workspace rate. No rate means
+     * no toggle, and amounts stay in L$ only.
+     */
+    private static function currencyToggle(float $rate): string
+    {
+        if ($rate <= 0) {
+            return '';
+        }
+        return '<div class="currency-toggle" role="group" aria-label="Currency">'
+            . '<span class="muted">Prices in</span>'
+            . '<button type="button" data-currency="LD" class="active" data-tip="Show prices in Liberian dollars">L$</button>'
+            . '<button type="button" data-currency="USD" data-tip="Show prices in US dollars">$</button>'
+            . '<span class="muted">US$ at L$' . number_format($rate, 2) . ' per $1</span>'
+            . '</div>';
+    }
+
+    /** Absolute link to one game, for the Share button. */
+    private static function eventUrl(int $gameId): string
+    {
+        $base = rtrim((string) (gts_config('base_url') ?? ''), '/');
+        return $base . '/index.php?page=game&game_id=' . $gameId;
+    }
+
+    /** The per order ticket limit, stated up front. The number is
+     * the enforced limit, read from the same constant the count step
+     * clamps to. */
+    private static function limitNote(): string
+    {
+        return '<p class="muted">Up to ' . self::MAX_TICKETS_PER_ORDER . ' tickets per order.</p>';
     }
 
     /** True when this request came in on the console host (console.gts.giin.co.rw). */
@@ -187,13 +482,13 @@ class Buyer
      * any other workspace. Before a workspace is picked there is
      * nothing to list, so the fan cannot see another workspace's games.
      */
-    private static function publishedGames(?string $date = null): array
+    private static function publishedGames(?string $date = null, ?string $sport = null): array
     {
         $wsId = self::chosenWorkspaceId();
         if ($wsId <= 0) {
             return [];
         }
-        $sql = "SELECT g.*, l.name AS league_name, v.name AS venue_name"
+        $sql = "SELECT g.*, l.name AS league_name, v.name AS venue_name, v.city AS venue_city"
             . " FROM games g JOIN leagues l ON l.id = g.league_id"
             . " JOIN venues v ON v.id = g.venue_id"
             . " WHERE g.status = 'published' AND l.status = 'published' AND g.workspace_id = ?";
@@ -202,6 +497,10 @@ class Buyer
             $sql .= " AND DATE(g.starts_at) = ?";
             $params[] = $date;
         }
+        if ($sport !== null && $sport !== '') {
+            $sql .= " AND g.sport = ?";
+            $params[] = $sport;
+        }
         $sql .= " ORDER BY g.starts_at";
         return Database::fetchAll($sql, $params);
     }
@@ -209,7 +508,7 @@ class Buyer
     private static function gameRow(int $gameId): ?array
     {
         return Database::fetch(
-            "SELECT g.*, l.name AS league_name, v.name AS venue_name, v.id AS venue_id"
+            "SELECT g.*, l.name AS league_name, v.name AS venue_name, v.id AS venue_id, v.city AS venue_city"
             . " FROM games g JOIN leagues l ON l.id = g.league_id"
             . " JOIN venues v ON v.id = g.venue_id"
             . " WHERE g.id = ? AND g.status = 'published' AND l.status = 'published' AND g.workspace_id = ? LIMIT 1",
@@ -467,6 +766,7 @@ class Buyer
         $badge = $count > 0 ? ' <span class="badge-count">' . $count . '</span>' : '';
         $body = '<h1>' . Helpers::esc(PlatformSettings::platformName()) . '</h1>'
             . self::maintenanceBanner()
+            . self::hubHero()
             . '<div class="hub">'
             . '<a class="tile" href="index.php?page=hub" data-tip="Home"><span>' . Layout::icon('home') . '</span><b>Home</b></a>'
             . '<a class="tile" href="index.php?page=events" data-tip="See all matches"><span>' . Layout::icon('calendar') . '</span><b>Events</b></a>'
@@ -474,6 +774,9 @@ class Buyer
             . '<a class="tile" href="index.php?page=mytickets" data-tip="Your tickets"><span>' . Layout::icon('users') . '</span><b>My Ticket' . $badge . '</b></a>'
             . '</div>'
             . '<p><a href="index.php?page=picker" data-tip="Go back to the workspace list and pick a different workspace">Switch workspace</a></p>'
+            . self::teamsSection()
+            . self::aboutSection()
+            . self::sponsorSection()
             . self::offlineNote();
         return self::wrap('Home', $body, 'index.php?page=splash', 'hub');
     }
@@ -484,62 +787,91 @@ class Buyer
     {
         $date = Helpers::get('date', '');
         $buying = Helpers::get('buy', '') !== '';
-        $dates = Database::fetchAll(
-            "SELECT DISTINCT DATE(g.starts_at) AS d FROM games g JOIN leagues l ON l.id = g.league_id"
-            . " WHERE g.status = 'published' AND l.status = 'published' AND g.workspace_id = ? ORDER BY d",
-            [self::chosenWorkspaceId()]
-        );
-        $chips = '<p><a class="date-chip' . ($date === '' ? ' active' : '') . '" href="index.php?page=events" data-tip="All dates">All dates</a> ';
+        $sport = Helpers::get('sport', 'all');
+        if (!in_array($sport, ['all', 'kickball', 'football'], true)) {
+            $sport = 'all';
+        }
+        $sportParam = $sport !== 'all' ? '&amp;sport=' . $sport : '';
+        $dateParam = $date !== '' ? '&amp;date=' . Helpers::esc($date) : '';
+        $datesSql = "SELECT DISTINCT DATE(g.starts_at) AS d FROM games g JOIN leagues l ON l.id = g.league_id"
+            . " WHERE g.status = 'published' AND l.status = 'published' AND g.workspace_id = ?";
+        $datesParams = [self::chosenWorkspaceId()];
+        if ($sport !== 'all') {
+            $datesSql .= " AND g.sport = ?";
+            $datesParams[] = $sport;
+        }
+        $dates = Database::fetchAll($datesSql . " ORDER BY d", $datesParams);
+        $chips = '<p><a class="date-chip' . ($date === '' ? ' active' : '') . '" href="index.php?page=events' . $sportParam . '" data-tip="All dates">All dates</a> ';
         foreach ($dates as $row) {
             $d = $row['d'];
             $label = date('D j M', strtotime($d));
-            $chips .= '<a class="date-chip' . ($date === $d ? ' active' : '') . '" href="index.php?page=events&amp;date=' . Helpers::esc($d) . '" data-tip="Games on ' . Helpers::esc($label) . '">' . Helpers::esc($label) . '</a> ';
+            $chips .= '<a class="date-chip' . ($date === $d ? ' active' : '') . '" href="index.php?page=events&amp;date=' . Helpers::esc($d) . $sportParam . '" data-tip="Games on ' . Helpers::esc($label) . '">' . Helpers::esc($label) . '</a> ';
         }
         $chips .= '</p>';
-        $games = self::publishedGames($date === '' ? null : $date);
+        // Sport toggle: All, Kickball, Football. The chosen filter
+        // stays visible, and stays in the link when a date is picked.
+        $toggle = '<p class="sport-toggle" role="group" aria-label="Sport">'
+            . '<a class="date-chip' . ($sport === 'all' ? ' active' : '') . '" href="index.php?page=events' . $dateParam . '" data-tip="All sports">All</a> '
+            . '<a class="date-chip' . ($sport === 'kickball' ? ' active' : '') . '" href="index.php?page=events&amp;sport=kickball' . $dateParam . '" data-tip="Kickball games only">Kickball</a> '
+            . '<a class="date-chip' . ($sport === 'football' ? ' active' : '') . '" href="index.php?page=events&amp;sport=football' . $dateParam . '" data-tip="Football games only">Football</a>'
+            . '</p>';
+        $games = self::publishedGames($date === '' ? null : $date, $sport === 'all' ? null : $sport);
         $cards = '';
         foreach ($games as $game) {
             $cards .= self::gameCard($game);
         }
         if ($cards === '') {
-            $cards = '<p class="muted">No published games on this date yet. Check back soon.</p>';
+            $empty = $sport !== 'all'
+                ? 'No ' . $sport . ' games on this date yet. Check back soon.'
+                : 'No published games on this date yet. Check back soon.';
+            $cards = '<p class="muted">' . $empty . '</p>';
+        } else {
+            $cards = '<div class="game-grid">' . $cards . '</div>';
         }
         $body = '<h1>' . ($buying ? 'Buy Tickets' : 'Events') . '</h1>'
             . self::maintenanceBanner()
-            . $chips . $cards;
+            . $toggle . $chips . $cards;
         return self::wrap($buying ? 'Buy Tickets' : 'Events', $body, 'index.php?page=hub', 'events');
     }
 
     private static function gameCard(array $game): string
     {
+        $rate = self::workspaceRate();
         $sections = self::gameSections((int) $game['id']);
-        $prices = '';
+        $from = 0.0;
         foreach ($sections as $s) {
-            $prices .= '<span>' . Helpers::esc($s['section_name']) . ' ' . Helpers::money((float) $s['price']) . '</span> ';
+            $from = $from === 0.0 ? (float) $s['price'] : min($from, (float) $s['price']);
         }
+        $avail = Seats::gameAvailability((int) $game['id'], (int) $game['venue_id']);
+        $left = (int) $avail['available'];
         $when = date('l, j F Y', strtotime($game['starts_at']));
         $time = date('g:i A', strtotime($game['starts_at']));
-        $from = $prices !== '' ? (float) $sections[0]['price'] : 0.0;
-        foreach ($sections as $s) {
-            $from = min($from, (float) $s['price']);
+        $badge = date('D j M', strtotime($game['starts_at']));
+        $venue = Helpers::esc($game['venue_name']) . (!empty($game['venue_city']) ? ', ' . Helpers::esc($game['venue_city']) : '');
+        // Media: the game photo when one is set, else a blue band
+        // with the two flags. The date badge overlaps the top of it.
+        if (!empty($game['photo_path'])) {
+            $media = '<img class="game-photo" src="' . Helpers::esc($game['photo_path']) . '" alt="' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '">';
+        } else {
+            $media = '<span class="game-media-fallback"><span>' . Layout::flagBadge((string) ($game['home_flag'] ?? '')) . '</span><span class="game-media-vs">vs</span><span>' . Layout::flagBadge((string) ($game['away_flag'] ?? '')) . '</span></span>';
         }
-        $photo = !empty($game['photo_path'])
-            ? '<img class="game-photo" src="' . Helpers::esc($game['photo_path']) . '" alt="' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '">'
-            : '';
+        $leftText = $left > 0 ? number_format($left) . ' tickets left' : 'Sold out';
         return '<a class="card game-card" href="index.php?page=game&amp;game_id=' . (int) $game['id'] . '" data-tip="Buy tickets for this game">'
-            . $photo
+            . '<span class="game-card-media">' . $media . '<span class="game-date-badge">' . Helpers::esc($badge) . '</span></span>'
             . '<span class="pill">' . Helpers::esc($game['league_name']) . ' - ' . Helpers::esc($game['stage']) . '</span>'
             . '<span class="teams"><span>' . Layout::flagBadge((string) ($game['home_flag'] ?? '')) . ' ' . Helpers::esc($game['home_team']) . '</span>'
             . '<span>vs</span>'
             . '<span>' . Helpers::esc($game['away_team']) . ' ' . Layout::flagBadge((string) ($game['away_flag'] ?? '')) . '</span></span>'
             . '<span class="meta-row">'
-            . '<span>' . Layout::icon('venue') . Helpers::esc($game['venue_name']) . '</span>'
-            . '<span>' . Layout::icon('money') . 'From ' . Helpers::money($from) . '</span>'
             . '<span>' . Layout::icon('calendar') . Helpers::esc($when) . '</span>'
             . '<span>' . Layout::icon('clock') . Helpers::esc($time) . '</span>'
+            . '<span>' . Layout::icon('venue') . $venue . '</span>'
             . '</span>'
-            . '<span class="meta-row">' . $prices . '</span>'
-            . '<span class="btn btn-sm" style="margin-top:10px;">Buy Tickets</span>'
+            . '<span class="game-card-foot">'
+            . '<span class="game-left">' . Helpers::esc($leftText) . '</span>'
+            . '<span class="game-from">From ' . self::moneyBoth($from, $rate) . '</span>'
+            . '</span>'
+            . '<span class="btn btn-sm game-card-btn">Choose seats</span>'
             . '</a>';
     }
 
@@ -561,6 +893,7 @@ class Buyer
     /** Gate cards for a list of gate summary rows, in gate number order. */
     private static function gateCardsHtml(array $game, array $rows): string
     {
+        $rate = self::workspaceRate();
         $cards = '<div class="gate-grid">';
         foreach ($rows as $row) {
             $gate = $row['gate'];
@@ -569,7 +902,7 @@ class Buyer
             $line = '<span class="gate-line"><span class="gatelab">Gate</span><span class="gatenum">' . (int) $gate['gate_number'] . '</span></span>'
                 . '<span class="gate-details"><b>' . number_format((int) $gate['seat_count']) . ' seats</b><br>'
                 . Helpers::esc($gate['section_name']) . '<br>'
-                . '<span class="gate-price">From ' . Helpers::money($perSeat) . ' per seat</span><br>'
+                . '<span class="gate-price">From ' . self::moneyDual($perSeat, $rate) . ' per seat</span><br>'
                 . $available . ' available</span>';
             if ($available <= 0) {
                 $cards .= '<span class="gate-card" data-tip="This gate is full">' . $line . '<br><span class="pill pill-red">Full</span></span>';
@@ -649,6 +982,7 @@ class Buyer
         $photo = !empty($game['photo_path'])
             ? '<img class="game-photo" src="' . Helpers::esc($game['photo_path']) . '" alt="' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '">'
             : '';
+        $rate = self::workspaceRate();
         $when = date('l, j F Y', strtotime($game['starts_at']));
         $time = date('g:i A', strtotime($game['starts_at']));
         $from = 0.0;
@@ -657,12 +991,11 @@ class Buyer
         }
         $head = '<h1>' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '</h1>'
             . $photo
-            . '<p class="meta-row">'
-            . '<span>' . Layout::icon('venue') . Helpers::esc($game['venue_name']) . '</span>'
-            . '<span>' . Layout::icon('money') . 'From ' . Helpers::money($from) . '</span>'
-            . '<span>' . Layout::icon('calendar') . Helpers::esc($when) . '</span>'
-            . '<span>' . Layout::icon('clock') . Helpers::esc($time) . '</span>'
-            . '</p>';
+            . self::eventInfoStrip($game)
+            . '<p class="meta-row"><span>' . Layout::icon('money') . 'From ' . self::moneyBoth($from, $rate) . '</span></p>'
+            . '<p><button type="button" class="btn btn-ghost btn-sm share-btn" data-share-url="' . Helpers::esc(self::eventUrl((int) $game['id'])) . '" data-tip="Copy the link to this game">Share</button></p>'
+            . self::buySteps(1)
+            . self::limitNote();
         // All gates, the flat fallback: same gate cards, no side filter.
         if (Helpers::get('view', '') === 'all') {
             $body = $head . '<h2>All gates</h2>' . self::gateCardsHtml($game, $summary)
@@ -688,6 +1021,8 @@ class Buyer
         $rows = array_values(array_filter($summary, fn($row) => (string) ($row['gate']['side'] ?? '') === $side));
         $label = $sides[$side]['label'] . ' side, ' . $sides[$side]['stands'];
         $body = '<h1>' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '</h1>'
+            . self::buySteps(1)
+            . self::eventInfoStrip($game)
             . '<h2>Pick a gate, ' . Helpers::esc($label) . '</h2>' . self::gateCardsHtml($game, $rows)
             . '<p><a href="index.php?page=game&amp;game_id=' . (int) $game['id'] . '" data-tip="Back to the stadium map">Back to the stadium map</a></p>';
         return self::wrap('Pick a gate', $body, 'index.php?page=game&amp;game_id=' . (int) $game['id'], 'events');
@@ -709,6 +1044,7 @@ class Buyer
         $count = isset($state['count']) ? (int) $state['count'] : 1;
         $type = $state['type'] ?? 'around_field';
         $perSeat = Tickets::priceFor((int) $game['id'], (int) $gate['section_id'], $type);
+        $rate = self::workspaceRate();
         $types = '';
         foreach (Tickets::TYPES as $key => $label) {
             if ($key === 'season_pass') {
@@ -718,11 +1054,14 @@ class Buyer
             $types .= '<label data-tip="' . Helpers::esc($label) . '"><input type="radio" name="ticket_type" value="' . Helpers::esc($key) . '"' . $checked . '> ' . Helpers::esc($label) . '</label>';
         }
         $body = '<h1>How many seats?</h1>'
+            . self::buySteps(1)
+            . self::eventInfoStrip($game)
             . '<p class="meta-row">'
             . '<span>' . Layout::icon('gate') . 'Gate ' . (int) $gate['gate_number'] . '</span>'
             . '<span>' . Helpers::esc($gate['section_name'] ?? '') . '</span>'
-            . '<span>' . Layout::icon('money') . 'From ' . Helpers::money($perSeat) . ' per seat</span>'
+            . '<span>' . Layout::icon('money') . 'From ' . self::moneyDual($perSeat, $rate) . ' per seat</span>'
             . '</p>'
+            . self::limitNote()
             . '<form class="form" method="post" action="index.php?page=count">'
             . Helpers::csrfField()
             . '<input type="hidden" name="action" value="pick_count">'
@@ -730,8 +1069,8 @@ class Buyer
             . '<input type="hidden" name="gate_id" value="' . (int) $gate['id'] . '">'
             . '<label for="count">Number of seats</label>'
             . '<p><button type="button" class="btn btn-ghost btn-sm" data-tip="One less seat" onclick="var f=document.getElementById(\'count\');f.value=Math.max(1,parseInt(f.value||\'1\',10)-1);">-</button> '
-            . '<input type="number" id="count" name="count" min="1" max="10" value="' . $count . '" style="width:80px;text-align:center;" data-tip="How many seats"> '
-            . '<button type="button" class="btn btn-ghost btn-sm" data-tip="One more seat" onclick="var f=document.getElementById(\'count\');f.value=Math.min(10,parseInt(f.value||\'1\',10)+1);">+</button></p>'
+            . '<input type="number" id="count" name="count" min="1" max="' . self::MAX_TICKETS_PER_ORDER . '" value="' . $count . '" style="width:80px;text-align:center;" data-tip="How many seats"> '
+            . '<button type="button" class="btn btn-ghost btn-sm" data-tip="One more seat" onclick="var f=document.getElementById(\'count\');f.value=Math.min(' . self::MAX_TICKETS_PER_ORDER . ',parseInt(f.value||\'1\',10)+1);">+</button></p>'
             . '<h2>Ticket type</h2><div class="radio-list">' . $types . '</div>'
             . '<p class="muted">Family seats are kept together in one row when possible.</p>'
             . '<button class="btn btn-block" type="submit" data-tip="Continue to pick your seats">Pick seats</button>'
@@ -757,12 +1096,13 @@ class Buyer
             Helpers::redirect('index.php?page=events');
         }
         $state = self::buyState();
-        $count = isset($state['count']) ? max(1, min(10, (int) $state['count'])) : 1;
+        $count = isset($state['count']) ? max(1, min(self::MAX_TICKETS_PER_ORDER, (int) $state['count'])) : 1;
         $type = $state['type'] ?? 'around_field';
         if (!isset(Tickets::TYPES[$type])) {
             $type = 'around_field';
         }
         $perSeat = Tickets::priceFor((int) $game['id'], (int) $gate['section_id'], $type);
+        $rate = self::workspaceRate();
         $sessionKey = session_id();
         $seats = Seats::gateSeats((int) $game['id'], (int) $gate['id'], $sessionKey);
         $byRow = [];
@@ -780,27 +1120,32 @@ class Buyer
                     $map .= '<button type="button" class="seat sold" disabled data-tip="' . Helpers::esc($label) . ' is taken">' . (int) $s['seat_number'] . '</button>';
                 } else {
                     $sel = $st === 'held_by_me' ? ' sel' : '';
-                    $map .= '<button type="button" class="seat' . $sel . '" data-seat-id="' . (int) $s['id'] . '" aria-pressed="' . ($st === 'held_by_me' ? 'true' : 'false') . '" data-tip="' . Helpers::esc($label) . ', ' . Helpers::money($perSeat) . '">' . (int) $s['seat_number'] . '</button>';
+                    $map .= '<button type="button" class="seat' . $sel . '" data-seat-id="' . (int) $s['id'] . '" data-row="' . Helpers::esc($s['row_label']) . '" data-seat="' . (int) $s['seat_number'] . '" aria-pressed="' . ($st === 'held_by_me' ? 'true' : 'false') . '" data-tip="' . Helpers::esc($label) . ', ' . self::moneyBoth($perSeat, $rate) . '">' . (int) $s['seat_number'] . '</button>';
                 }
             }
             $map .= '</div>';
         }
         $body = '<h1>Pick your seats</h1>'
+            . self::buySteps(1)
+            . self::eventInfoStrip($game)
+            . self::currencyToggle($rate)
             . '<p class="meta-row">'
             . '<span>' . Layout::icon('gate') . 'Gate ' . (int) $gate['gate_number'] . '</span>'
             . '<span>' . Helpers::esc($gate['section_name']) . '</span>'
-            . '<span>' . Layout::icon('money') . Helpers::money($perSeat) . ' per seat</span>'
+            . '<span>' . Layout::icon('money') . self::moneyDual($perSeat, $rate) . ' per seat</span>'
             . '<span>' . Layout::icon('seat') . 'Pick ' . $count . ' seat' . ($count > 1 ? 's' : '') . '</span>'
             . '</p>'
+            . self::limitNote()
             . '<div class="legend"><span><span class="swatch avail"></span> Available</span><span><span class="swatch sel"></span> Selected</span><span><span class="swatch sold"></span> Sold</span></div>'
-            . '<form class="form" id="seatForm" method="post" action="index.php?page=seats" data-max-seats="' . $count . '" data-per-seat="' . $perSeat . '">'
+            . '<form class="form" id="seatForm" method="post" action="index.php?page=seats" data-max-seats="' . $count . '" data-per-seat="' . $perSeat . '" data-rate="' . $rate . '">'
             . Helpers::csrfField()
             . '<input type="hidden" name="action" value="pick_seats">'
             . '<input type="hidden" name="game_id" value="' . (int) $game['id'] . '">'
             . '<input type="hidden" name="gate_id" value="' . (int) $gate['id'] . '">'
             . '<div id="pickedSeats"></div>'
+            . '<div id="pickedChips" class="seat-chips" aria-label="Selected seats"></div>'
             . '<div class="seat-rows">' . $map . '</div>'
-            . '<p>Picked: <b id="pickedCount">0</b> seats. Total: <b id="pickedTotal">L$0</b></p>'
+            . '<p>Picked: <b id="pickedCount">0</b> seats. Total: <b id="pickedTotal" class="money-dual" data-ld="L$0" data-usd="$0.00">L$0</b></p>'
             . '<button class="btn btn-block" type="submit" data-tip="Hold these seats and go to checkout">Hold seats and checkout</button>'
             . '</form>';
         if ($type === 'family') {
@@ -845,9 +1190,10 @@ class Buyer
             $total += $price;
             $seats[] = ['seat' => $seat, 'price' => $price];
         }
+        $rate = self::workspaceRate();
         $seatList = '';
         foreach ($seats as $row) {
-            $seatList .= '<div class="kv"><span>Row ' . Helpers::esc($row['seat']['row_label']) . ', Seat ' . (int) $row['seat']['seat_number'] . '</span><b>' . Helpers::money($row['price']) . '</b></div>';
+            $seatList .= '<div class="kv"><span>Row ' . Helpers::esc($row['seat']['row_label']) . ', Seat ' . (int) $row['seat']['seat_number'] . '</span><b>' . self::moneyDual($row['price'], $rate) . '</b></div>';
         }
         $saved = $_SESSION['gts_checkout'] ?? [];
         $name = Helpers::esc((string) ($saved['name'] ?? ''));
@@ -873,13 +1219,16 @@ class Buyer
         }
         $mode = gts_config('payments')['mode'] ?? 'test';
         $body = '<h1>Checkout</h1>'
+            . self::buySteps(2)
+            . self::eventInfoStrip($game)
+            . self::currencyToggle($rate)
             . '<div class="hold-banner">Your seats are held for <span data-countdown-to="' . Helpers::esc((string) $state['expires_at']) . '" data-expired-action="reload">10:00</span>. Complete checkout before the time runs out.</div>'
             . '<div class="card"><h2>Your order</h2>'
             . '<p><strong>' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '</strong><br>'
             . Helpers::esc(date('l, j F Y g:i A', strtotime($game['starts_at']))) . '<br>'
             . 'Gate ' . (int) ($gate['gate_number'] ?? 0) . ', ' . Helpers::esc($gate['section_name'] ?? '') . '</p>'
             . $seatList
-            . '<div class="kv"><span>Total</span><b>' . Helpers::money($total) . '</b></div></div>'
+            . '<div class="kv"><span>Total</span><b>' . self::moneyDual($total, $rate) . '</b></div></div>'
             . '<form class="form" method="post" action="index.php?page=checkout">'
             . Helpers::csrfField()
             . '<input type="hidden" name="action" value="checkout">'
@@ -892,7 +1241,7 @@ class Buyer
             . '<h2>Ticket type</h2><div class="radio-list">' . $typeRadios . '</div>'
             . '<h2>Payment</h2><div class="radio-list">' . $payRadios . '</div>'
             . ($mode === 'test' ? '<p class="muted">Test mode: no real money moves. The payment succeeds at once and your ticket shows on screen.</p>' : '')
-            . '<button class="btn btn-block" type="submit" data-tip="Pay and get your ticket">Pay ' . Helpers::money($total) . '</button>'
+            . '<button class="btn btn-block" type="submit" data-tip="Pay and get your ticket">Pay ' . self::moneyDual($total, $rate) . '</button>'
             . '</form>';
         return self::wrap('Checkout', $body, 'index.php?page=seats&amp;game_id=' . (int) $game['id'] . '&amp;gate_id=' . (int) ($state['gate_id'] ?? 0), 'events');
     }
@@ -914,9 +1263,13 @@ class Buyer
         if ($order['status'] === 'paid') {
             Helpers::redirect('index.php?page=issued&order_id=' . (int) $order['id']);
         }
+        $rate = self::workspaceRate();
+        $game = self::gameRow((int) $order['game_id']);
         $body = '<h1>Waiting for payment</h1>'
+            . self::buySteps(3)
+            . ($game !== null ? self::eventInfoStrip($game) : '')
             . '<div class="card"><p>Order: <strong>' . Helpers::esc($order['order_code']) . '</strong></p>'
-            . '<p>Amount: <strong>' . Helpers::money((float) $order['total_amount']) . '</strong></p>'
+            . '<p>Amount: <strong>' . self::moneyDual((float) $order['total_amount'], $rate) . '</strong></p>'
             . '<p>Dial <strong>*156*00#</strong> on your phone and pay for this order, then tap the button below.</p></div>'
             . '<form class="form" method="post" action="index.php?page=pending">'
             . Helpers::csrfField()
@@ -963,6 +1316,7 @@ class Buyer
             ? 'Test mode: the ticket email was saved to the test outbox, no real email was sent.'
             : 'Your ticket was also emailed to ' . Helpers::esc($order['buyer_email']) . '.';
         $body = '<h1>Your ticket is ready</h1>'
+            . self::buySteps(4)
             . '<p>Order <strong>' . Helpers::esc($order['order_code']) . '</strong>. ' . $mailNote . '</p>'
             . $cards
             . self::rotatingScript()
@@ -1369,7 +1723,7 @@ class Buyer
     {
         $game = self::gameRow(Helpers::postInt('game_id', 0));
         $gateId = Helpers::postInt('gate_id', 0);
-        $count = max(1, min(10, Helpers::postInt('count', 1)));
+        $count = max(1, min(self::MAX_TICKETS_PER_ORDER, Helpers::postInt('count', 1)));
         $type = Helpers::post('ticket_type', 'around_field');
         if ($game === null || $gateId <= 0 || !isset(Tickets::TYPES[$type]) || $type === 'season_pass') {
             Helpers::flash('error', 'Pick a game, a gate, a seat count and a ticket type.');

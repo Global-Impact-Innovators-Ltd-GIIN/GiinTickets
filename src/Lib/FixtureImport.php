@@ -147,7 +147,8 @@ class FixtureImport
 
     /**
      * Parse fixture text into games. Each game: home, away, date (Y-m-d),
-     * time (H:i), venue, stage, raw line. Lines without two teams and a
+     * time (H:i), venue, stage, sport (football, kickball or null when
+     * the line names no sport), raw line. Lines without two teams and a
      * date are skipped and reported.
      */
     public static function parseFixture(string $text): array
@@ -173,6 +174,14 @@ class FixtureImport
 
     private static function parseLine(string $line): ?array
     {
+        // A leading sport label ("Kickball: Bomi vs Bong" or
+        // "Football - Montserrado vs Nimba") names the sport and is
+        // stripped before the teams are read, so it never lands in a
+        // team name. A sport named anywhere else in the line is also
+        // picked up, and a line with no sport keeps sport null.
+        $sport = self::findSport($line);
+        $rawLine = $line;
+        $line = preg_replace('/^\s*(kickball|football|soccer)\s*[:\-]\s*/i', '', $line) ?? $line;
         // Split on tabs, commas, pipes, dashes or "vs" separators.
         $parts = preg_split('/\t|\||,/', $line);
         $parts = array_values(array_filter(array_map('trim', $parts), fn($p) => $p !== ''));
@@ -204,8 +213,27 @@ class FixtureImport
             'time' => $time,
             'venue' => $venue,
             'stage' => $stage,
-            'raw' => $line,
+            'sport' => $sport,
+            'raw' => $rawLine,
         ];
+    }
+
+    /** Sport of a fixture line: football, kickball or null. Soccer
+     * means football. The leading label wins over a word later in
+     * the line, so "Kickball: ... football ..." is still kickball. */
+    private static function findSport(string $text): ?string
+    {
+        if (preg_match('/^\s*(kickball|football|soccer)\s*[:\-]/i', $text, $m)) {
+            return strtolower($m[1]) === 'kickball' ? 'kickball' : 'football';
+        }
+        $lower = strtolower($text);
+        if (str_contains($lower, 'kickball')) {
+            return 'kickball';
+        }
+        if (str_contains($lower, 'football') || str_contains($lower, 'soccer')) {
+            return 'football';
+        }
+        return null;
     }
 
     private static function findDate(string $text): ?string
@@ -296,8 +324,8 @@ class FixtureImport
             foreach ($games as $g) {
                 $startsAt = $g['date'] . ' ' . $g['time'] . ':00';
                 Database::run(
-                    "INSERT INTO games (league_id, workspace_id, venue_id, home_team, away_team, starts_at, stage, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'hidden', ?)",
-                    [$leagueId, $workspaceId, $venueId, $g['home'], $g['away'], $startsAt, $g['stage'], Database::now()]
+                    "INSERT INTO games (league_id, workspace_id, venue_id, home_team, away_team, starts_at, stage, sport, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'hidden', ?)",
+                    [$leagueId, $workspaceId, $venueId, $g['home'], $g['away'], $startsAt, $g['stage'], $g['sport'] ?? null, Database::now()]
                 );
                 $gameId = (int) Database::lastInsertId();
                 $mult = $multiplier[$g['stage']] ?? 1.0;

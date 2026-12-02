@@ -119,7 +119,16 @@ class Schema
                     'away_flag' => 'VARCHAR(10) NULL',
                     'photo_path' => 'VARCHAR(255) NULL',
                     'starts_at' => 'DATETIME NOTNULL',
+                    // Gates open time for the game, when the Ministry
+                    // supplies one. NULL means the time is not known
+                    // yet, and the event page shows no gates open chip
+                    // rather than guessing a time.
+                    'gates_open_at' => 'DATETIME NULL',
                     'stage' => 'VARCHAR(50) NOTNULL DEFAULT \'Group stage\'',
+                    // Sport of the game: football or kickball. NULL
+                    // for games imported before the sport was tracked.
+                    // The events list filters on this column.
+                    'sport' => 'VARCHAR(20) NULL',
                     'status' => 'VARCHAR(20) NOTNULL DEFAULT \'hidden\'',
                     'created_at' => 'DATETIME NOTNULL',
                 ],
@@ -514,6 +523,8 @@ class Schema
         $added = [
             'games' => [
                 'photo_path' => 'VARCHAR(255) NULL',
+                'gates_open_at' => 'DATETIME NULL',
+                'sport' => 'VARCHAR(20) NULL',
             ],
             'tickets' => [
                 'scanned_by' => 'INT NULL',
