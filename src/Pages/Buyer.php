@@ -1,0 +1,1564 @@
+<?php
+// GIIN Ticketing System - buyer pages.
+// Splash (dark), hub (light), events, gate first buying, seat map,
+// 10 minute hold, three field checkout, ticket issue, My Tickets.
+// Theme is frozen: dark splash, light hub, dark mode only through the
+// toggle. No em dashes or en dashes in this file.
+
+namespace GTS\Pages;
+
+use GTS\Lib\Database;
+use GTS\Lib\EmailCodes;
+use GTS\Lib\Helpers;
+use GTS\Lib\Layout;
+use GTS\Lib\Mailer;
+use GTS\Lib\Payments;
+use GTS\Lib\PhoneCodes;
+use GTS\Lib\PlatformSettings;
+use GTS\Lib\Qr;
+use GTS\Lib\Seats;
+use GTS\Lib\TicketCard;
+use GTS\Lib\Tickets;
+
+class Buyer
+{
+    /** Payment method values to the exact labels buyers see. */
+    private const PAYMENT_LABELS = [
+        'mtn_momo' => 'MTN Mobile Money',
+        'orange_momo' => 'Orange Money',
+        'other_momo' => 'Other Mobile Money',
+        'card' => 'Card',
+        'ussd' => 'USSD *156*00#',
+    ];
+
+    /**
+     * Payment methods offered at checkout, after the Platform Owner test
+     * mode toggles in Settings. MTN, Orange and Card follow their toggle;
+     * Other Mobile Money and USSD are always offered.
+     */
+    private static function offeredPaymentLabels(): array
+    {
+        $labels = self::PAYMENT_LABELS;
+        $toggles = [
+            'mtn_momo' => 'pay_mtn_test',
+            'orange_momo' => 'pay_orange_test',
+            'card' => 'pay_card_test',
+        ];
+        foreach ($toggles as $method => $key) {
+            if ((string) (PlatformSettings::get($key) ?? '1') !== '1') {
+                unset($labels[$method]);
+            }
+        }
+        return $labels;
+    }
+
+    /** Main dispatch. Returns the full page HTML. */
+    public static function handle(): string
+    {
+        $page = Helpers::get('page', '');
+        if ($page === '') {
+            $page = 'splash';
+        }
+        if ($page === 'rotating') {
+            self::rotatingJson();
+        }
+        // No workspace picked yet: the fan must pick one first, except
+        // on the splash, the picker and the pick action itself. The
+        // rotating code endpoint needs no workspace either.
+        if (!in_array($page, ['splash', 'picker', 'pick', 'rotating'], true) && self::chosenWorkspaceId() <= 0) {
+            Helpers::flash('info', 'Pick where you are going first.');
+            Helpers::redirect('index.php?page=picker');
+        }
+        if (Helpers::isPost()) {
+            self::handlePost();
+        }
+        return match ($page) {
+            'splash' => self::splash(),
+            'picker' => self::picker(),
+            'pick' => self::pickPage(),
+            'hub', 'home' => self::hub(),
+            'events' => self::events(),
+            'game' => self::gamePage(),
+            'count' => self::countPage(),
+            'seats' => self::seatsPage(),
+            'checkout' => self::checkoutPage(),
+            'pending' => self::pendingPage(),
+            'issued' => self::issuedPage(),
+            'mytickets', 'myticket' => self::myTicketsPage(),
+            default => self::hub(),
+        };
+    }
+
+    /** JSON endpoint for the rotating gate code. No page reload needed. */
+    private static function rotatingJson(): void
+    {
+        header('Content-Type: application/json');
+        $code = trim(Helpers::get('code', ''));
+        $ticket = $code === '' ? null : Database::fetch(
+            "SELECT * FROM tickets WHERE ticket_code = ? LIMIT 1",
+            [$code]
+        );
+        if ($ticket === null || !in_array($ticket['status'], ['valid', 'used'], true)) {
+            http_response_code(404);
+            echo json_encode(['error' => 'Ticket not found.']);
+            exit;
+        }
+        echo json_encode([
+            'ticket_code' => $ticket['ticket_code'],
+            'code' => Tickets::rotatingCode($ticket),
+        ]);
+        exit;
+    }
+
+    // ---------- shared data ----------
+
+    /** The workspace the fan picked for this session, or null before picking. */
+    private static function workspace(): ?array
+    {
+        $id = self::chosenWorkspaceId();
+        if ($id <= 0) {
+            return null;
+        }
+        return Database::fetch("SELECT * FROM workspaces WHERE id = ? LIMIT 1", [$id]);
+    }
+
+    /** Id of the workspace the fan picked for this session, 0 before picking. */
+    public static function chosenWorkspaceId(): int
+    {
+        return (int) ($_SESSION['gts_ws_id'] ?? 0);
+    }
+
+    /**
+     * Pick a workspace for this fan session. Only an active workspace
+     * can be picked. Seats held in another workspace never carry over:
+     * the buy state is cleared when the workspace changes, so a hold
+     * made in one workspace cannot be paid for in another.
+     */
+    public static function setWorkspace(int $id): ?array
+    {
+        $row = $id > 0 ? Database::fetch(
+            "SELECT * FROM workspaces WHERE id = ? AND status = 'active' LIMIT 1",
+            [$id]
+        ) : null;
+        if ($row === null) {
+            return null;
+        }
+        if (self::chosenWorkspaceId() !== (int) $row['id']) {
+            $_SESSION['gts_buy'] = [];
+            unset($_SESSION['gts_checkout']);
+        }
+        $_SESSION['gts_ws_id'] = (int) $row['id'];
+        return $row;
+    }
+
+    /** Active workspaces for the fan picker, in name order. */
+    private static function activeWorkspaces(): array
+    {
+        return Database::fetchAll("SELECT * FROM workspaces WHERE status = 'active' ORDER BY name");
+    }
+
+    /** Workspace row for a game, for the ticket header seal and name. */
+    private static function workspaceForGame(array $game): ?array
+    {
+        $id = (int) ($game['workspace_id'] ?? 0);
+        if ($id <= 0) {
+            return self::workspace();
+        }
+        $row = Database::fetch("SELECT * FROM workspaces WHERE id = ? LIMIT 1", [$id]);
+        return $row ?? self::workspace();
+    }
+
+    /**
+     * Published games of the workspace the fan picked, nothing from
+     * any other workspace. Before a workspace is picked there is
+     * nothing to list, so the fan cannot see another workspace's games.
+     */
+    private static function publishedGames(?string $date = null): array
+    {
+        $wsId = self::chosenWorkspaceId();
+        if ($wsId <= 0) {
+            return [];
+        }
+        $sql = "SELECT g.*, l.name AS league_name, v.name AS venue_name"
+            . " FROM games g JOIN leagues l ON l.id = g.league_id"
+            . " JOIN venues v ON v.id = g.venue_id"
+            . " WHERE g.status = 'published' AND l.status = 'published' AND g.workspace_id = ?";
+        $params = [$wsId];
+        if ($date !== null && $date !== '') {
+            $sql .= " AND DATE(g.starts_at) = ?";
+            $params[] = $date;
+        }
+        $sql .= " ORDER BY g.starts_at";
+        return Database::fetchAll($sql, $params);
+    }
+
+    private static function gameRow(int $gameId): ?array
+    {
+        return Database::fetch(
+            "SELECT g.*, l.name AS league_name, v.name AS venue_name, v.id AS venue_id"
+            . " FROM games g JOIN leagues l ON l.id = g.league_id"
+            . " JOIN venues v ON v.id = g.venue_id"
+            . " WHERE g.id = ? AND g.status = 'published' AND l.status = 'published' AND g.workspace_id = ? LIMIT 1",
+            [$gameId, self::chosenWorkspaceId()]
+        );
+    }
+
+    private static function venueFor(array $game): array
+    {
+        $venue = Database::fetch("SELECT * FROM venues WHERE id = ? LIMIT 1", [(int) $game['venue_id']]);
+        return $venue ?? ['id' => 0, 'name' => $game['venue_name'] ?? 'SKD Sports Complex'];
+    }
+
+    private static function gameSections(int $gameId): array
+    {
+        return Database::fetchAll(
+            "SELECT gs.*, s.name AS section_name FROM game_sections gs"
+            . " JOIN sections s ON s.id = gs.section_id WHERE gs.game_id = ? ORDER BY s.sort",
+            [$gameId]
+        );
+    }
+
+    private static function buyState(): array
+    {
+        return $_SESSION['gts_buy'] ?? [];
+    }
+
+    private static function saveBuyState(array $state): void
+    {
+        $_SESSION['gts_buy'] = $state;
+    }
+
+    private static function buyerEmail(): string
+    {
+        return (string) ($_SESSION['gts_buyer_email'] ?? '');
+    }
+
+    private static function buyerPhone(): string
+    {
+        return (string) ($_SESSION['gts_buyer_phone'] ?? '');
+    }
+
+    /**
+     * The guest wallet. The phone number or the email is the key: the
+     * wallet is open when this device bought a ticket (checkout unlocks
+     * it at once) or when the buyer proved the number or the email with
+     * a one time code by SMS or by email.
+     */
+    private static function walletPhone(): string
+    {
+        if (!empty($_SESSION['gts_wallet_verified']) && !empty($_SESSION['gts_wallet_phone'])) {
+            return (string) $_SESSION['gts_wallet_phone'];
+        }
+        return '';
+    }
+
+    private static function walletEmail(): string
+    {
+        if (!empty($_SESSION['gts_wallet_verified']) && !empty($_SESSION['gts_wallet_email'])) {
+            return (string) $_SESSION['gts_wallet_email'];
+        }
+        return '';
+    }
+
+    /** 'phone', 'email', or '' when the wallet is closed. */
+    private static function walletChannel(): string
+    {
+        if (self::walletPhone() !== '') {
+            return 'phone';
+        }
+        if (self::walletEmail() !== '') {
+            return 'email';
+        }
+        return '';
+    }
+
+    private static function unlockWallet(string $phone): void
+    {
+        $phone = PhoneCodes::normalize($phone);
+        $_SESSION['gts_wallet_phone'] = $phone;
+        $_SESSION['gts_wallet_verified'] = true;
+        $_SESSION['gts_buyer_phone'] = $phone;
+    }
+
+    private static function unlockWalletEmail(string $email): void
+    {
+        $email = EmailCodes::normalize($email);
+        $_SESSION['gts_wallet_email'] = $email;
+        $_SESSION['gts_wallet_verified'] = true;
+        $_SESSION['gts_buyer_email'] = $email;
+    }
+
+    private static function lockWallet(): void
+    {
+        unset($_SESSION['gts_wallet_phone'], $_SESSION['gts_wallet_email'], $_SESSION['gts_wallet_verified'], $_SESSION['gts_wallet_code_sent_to'], $_SESSION['gts_wallet_code_channel']);
+    }
+
+    private static function myTicketCount(): int
+    {
+        $phone = self::walletPhone();
+        $email = self::walletEmail();
+        if ($phone === '' && $email === '') {
+            return 0;
+        }
+        return (int) Database::fetchColumn(
+            "SELECT COUNT(*) FROM tickets t JOIN orders o ON o.id = t.order_id JOIN games g ON g.id = o.game_id"
+            . " WHERE (o.buyer_phone = ? OR o.buyer_email = ?) AND t.status = 'valid' AND g.workspace_id = ?",
+            [$phone, $email, self::chosenWorkspaceId()]
+        );
+    }
+
+    private static function offlineNote(): string
+    {
+        return '<p class="muted" data-tip="Gate staff can check tickets without internet">Gate staff can validate tickets offline with the printed manifest.</p>';
+    }
+
+    /** Maintenance notice, shown while the Platform Owner paused sales. */
+    private static function maintenanceBanner(): string
+    {
+        if (!PlatformSettings::isMaintenance()) {
+            return '';
+        }
+        return '<div class="flash flash-error">' . Helpers::esc(PlatformSettings::maintenanceMessage()) . '</div>';
+    }
+
+    private static function bottomNav(string $active): string
+    {
+        $count = self::myTicketCount();
+        $badge = $count > 0 ? '<span class="badge-count">' . $count . '</span>' : '';
+        $link = function (string $page, string $icon, string $label, string $extra = '') use ($active): string {
+            $cls = $active === $page ? ' class="active"' : '';
+            return '<a href="index.php?page=' . $page . '"' . $cls . ' data-tip="' . Helpers::esc($label) . '">'
+                . Layout::icon($icon) . '<span>' . Helpers::esc($label) . $extra . '</span></a>';
+        };
+        return '<nav class="bottom-nav">'
+            . $link('hub', 'home', 'Home')
+            . $link('events', 'calendar', 'Events')
+            . $link('events', 'ticket', 'Buy Tickets')
+            . $link('mytickets', 'users', 'My Ticket', $badge)
+            . '</nav>';
+    }
+
+    private static function wrap(string $title, string $body, string $backUrl, string $activeNav): string
+    {
+        return Layout::page($title, self::workspace(), Layout::flashes() . $body, $backUrl, 'Back')
+            . self::bottomNav($activeNav);
+    }
+
+    // ---------- rotating gate code ----------
+
+    /** Rotating code block shown BELOW the ticket card, never inside it. */
+    public static function rotatingBlock(array $ticket): string
+    {
+        $code = Tickets::rotatingCode($ticket);
+        return '<div class="card" data-tip="Gate code, changes every minute">'
+            . '<p><strong>Gate code</strong></p>'
+            . '<p style="font-size:28px;letter-spacing:4px;font-weight:800;margin:4px 0;"'
+            . ' data-rotating-code="' . Helpers::esc($ticket['ticket_code']) . '">'
+            . Helpers::esc($code) . '</p>'
+            . '<p class="muted">This code changes every minute. A screenshot of this ticket goes stale.</p>'
+            . '</div>';
+    }
+
+    /** Polls the rotating code endpoint every 30 seconds, no reload. */
+    public static function rotatingScript(): string
+    {
+        return '<script>(function(){function refresh(){document.querySelectorAll("[data-rotating-code]").forEach(function(el){var code=el.getAttribute("data-rotating-code");fetch("index.php?page=rotating&code="+encodeURIComponent(code)).then(function(r){return r.json();}).then(function(d){if(d.code){el.textContent=d.code;}}).catch(function(){});});}setInterval(refresh,30000);})();</script>';
+    }
+
+    // ---------- splash and hub ----------
+
+    public static function splash(): string
+    {
+        $name = 'GIIN Ticketing System';
+        $letters = '';
+        $delay = 0.0;
+        $len = strlen($name);
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $name[$i];
+            if ($ch === ' ') {
+                $letters .= '<span style="animation-delay:' . number_format($delay, 2) . 's">&nbsp;</span>';
+            } else {
+                $letters .= '<span style="animation-delay:' . number_format($delay, 2) . 's">' . Helpers::esc($ch) . '</span>';
+            }
+            $delay += 0.06;
+        }
+        $body = '<main class="splash" id="splash" data-tip="Tap to continue">'
+            . '<div class="splash-rings"><img src="assets/img/giin-tickets-logo.svg" alt="GIIN Tickets logo" class="splash-logo"></div>'
+            . '<h1 class="splash-name">' . $letters . '</h1>'
+            . '</main>'
+            . '<script>setTimeout(function(){window.location.href="index.php?page=picker";},2800);'
+            . 'document.getElementById("splash").addEventListener("click",function(){window.location.href="index.php?page=picker";});</script>'
+            . '</body></html>';
+        return Layout::head('GIIN Ticketing System', '', 'dark') . $body;
+    }
+
+    // ---------- workspace picker ----------
+
+    /**
+     * Where are you going? The fan picks a workspace after the splash.
+     * Every workspace the system has is listed here, each with its logo
+     * and name. This list is the only public list of workspaces: the
+     * Rent a Workspace page still shows no existing workspaces.
+     */
+    public static function picker(): string
+    {
+        $workspaces = self::activeWorkspaces();
+        $current = self::workspace();
+        $body = '<h1>Where are you going?</h1>'
+            . Layout::flashes()
+            . '<p class="muted">Pick where you are going. Your events, tickets and wallet stay in the workspace you pick.</p>';
+        if ($current !== null) {
+            $body .= '<div class="card"><p><strong>You are in ' . Helpers::esc($current['name']) . '.</strong></p>'
+                . '<p><a class="btn" href="index.php?page=hub" data-tip="Continue in this workspace">Continue to ' . Helpers::esc($current['name']) . '</a></p></div>';
+        }
+        if (empty($workspaces)) {
+            $body .= '<p class="muted">No workspaces are open yet. Check back soon.</p>';
+        } else {
+            $body .= '<div class="ws-list">';
+            foreach ($workspaces as $ws) {
+                $logo = !empty($ws['logo_path'])
+                    ? '<img class="ws-card-logo" src="' . Helpers::esc($ws['logo_path']) . '" alt="' . Helpers::esc($ws['name']) . ' logo">'
+                    : '<span class="ws-card-initial">' . Helpers::esc(substr((string) $ws['name'], 0, 1)) . '</span>';
+                $isCurrent = $current !== null && (int) $current['id'] === (int) $ws['id'];
+                $body .= '<a class="ws-card" href="index.php?page=pick&amp;ws=' . (int) $ws['id'] . '" data-tip="Go to ' . Helpers::esc($ws['name']) . '">'
+                    . $logo
+                    . '<span class="ws-card-name">' . Helpers::esc($ws['name']) . '</span>'
+                    . ($isCurrent ? '<span class="pill pill-green">You are here</span>' : '<span class="ws-card-go">Go &rarr;</span>')
+                    . '</a>';
+            }
+            $body .= '</div>';
+        }
+        return Layout::page('Where are you going?', null, $body, 'index.php?page=splash', 'Back');
+    }
+
+    /** Tap a workspace on the picker: enter that workspace's hub. */
+    public static function pickPage(): string
+    {
+        $ws = self::setWorkspace(Helpers::getInt('ws', 0));
+        if ($ws === null) {
+            Helpers::flash('error', 'Pick a workspace from the list.');
+            Helpers::redirect('index.php?page=picker');
+        }
+        Helpers::redirect('index.php?page=hub');
+        return '';
+    }
+
+    public static function hub(): string
+    {
+        $count = self::myTicketCount();
+        $badge = $count > 0 ? ' <span class="badge-count">' . $count . '</span>' : '';
+        $body = '<h1>' . Helpers::esc(PlatformSettings::platformName()) . '</h1>'
+            . self::maintenanceBanner()
+            . '<div class="hub">'
+            . '<a class="tile" href="index.php?page=hub" data-tip="Home"><span>' . Layout::icon('home') . '</span><b>Home</b></a>'
+            . '<a class="tile" href="index.php?page=events" data-tip="See all matches"><span>' . Layout::icon('calendar') . '</span><b>Events</b></a>'
+            . '<a class="tile tile-buy" href="index.php?page=events&amp;buy=1" data-tip="Buy tickets for a match"><span>' . Layout::icon('ticket') . '</span><b>Buy Tickets</b></a>'
+            . '<a class="tile" href="index.php?page=mytickets" data-tip="Your tickets"><span>' . Layout::icon('users') . '</span><b>My Ticket' . $badge . '</b></a>'
+            . '</div>'
+            . '<p><a href="index.php?page=picker" data-tip="Go back to the workspace list and pick a different workspace">Switch workspace</a></p>'
+            . self::offlineNote();
+        return self::wrap('Home', $body, 'index.php?page=splash', 'hub');
+    }
+
+    // ---------- events ----------
+
+    public static function events(): string
+    {
+        $date = Helpers::get('date', '');
+        $buying = Helpers::get('buy', '') !== '';
+        $dates = Database::fetchAll(
+            "SELECT DISTINCT DATE(g.starts_at) AS d FROM games g JOIN leagues l ON l.id = g.league_id"
+            . " WHERE g.status = 'published' AND l.status = 'published' AND g.workspace_id = ? ORDER BY d",
+            [self::chosenWorkspaceId()]
+        );
+        $chips = '<p><a class="date-chip' . ($date === '' ? ' active' : '') . '" href="index.php?page=events" data-tip="All dates">All dates</a> ';
+        foreach ($dates as $row) {
+            $d = $row['d'];
+            $label = date('D j M', strtotime($d));
+            $chips .= '<a class="date-chip' . ($date === $d ? ' active' : '') . '" href="index.php?page=events&amp;date=' . Helpers::esc($d) . '" data-tip="Games on ' . Helpers::esc($label) . '">' . Helpers::esc($label) . '</a> ';
+        }
+        $chips .= '</p>';
+        $games = self::publishedGames($date === '' ? null : $date);
+        $cards = '';
+        foreach ($games as $game) {
+            $cards .= self::gameCard($game);
+        }
+        if ($cards === '') {
+            $cards = '<p class="muted">No published games on this date yet. Check back soon.</p>';
+        }
+        $body = '<h1>' . ($buying ? 'Buy Tickets' : 'Events') . '</h1>'
+            . self::maintenanceBanner()
+            . ($buying ? '<p class="muted">Pick a game to start buying.</p>' : '')
+            . $chips . $cards . self::offlineNote();
+        return self::wrap($buying ? 'Buy Tickets' : 'Events', $body, 'index.php?page=hub', 'events');
+    }
+
+    private static function gameCard(array $game): string
+    {
+        $sections = self::gameSections((int) $game['id']);
+        $prices = '';
+        foreach ($sections as $s) {
+            $prices .= '<span>' . Helpers::esc($s['section_name']) . ' ' . Helpers::money((float) $s['price']) . '</span> ';
+        }
+        $when = date('l, j F Y', strtotime($game['starts_at']));
+        $time = date('g:i A', strtotime($game['starts_at']));
+        $from = $prices !== '' ? (float) $sections[0]['price'] : 0.0;
+        foreach ($sections as $s) {
+            $from = min($from, (float) $s['price']);
+        }
+        return '<a class="card game-card" href="index.php?page=game&amp;game_id=' . (int) $game['id'] . '" data-tip="Buy tickets for this game">'
+            . '<span class="pill">' . Helpers::esc($game['league_name']) . ' - ' . Helpers::esc($game['stage']) . '</span>'
+            . '<span class="teams"><span>' . Layout::flagBadge((string) ($game['home_flag'] ?? '')) . ' ' . Helpers::esc($game['home_team']) . '</span>'
+            . '<span>vs</span>'
+            . '<span>' . Helpers::esc($game['away_team']) . ' ' . Layout::flagBadge((string) ($game['away_flag'] ?? '')) . '</span></span>'
+            . '<span class="meta-row">'
+            . '<span>' . Layout::icon('venue') . Helpers::esc($game['venue_name']) . '</span>'
+            . '<span>' . Layout::icon('money') . 'From ' . Helpers::money($from) . '</span>'
+            . '<span>' . Layout::icon('calendar') . Helpers::esc($when) . '</span>'
+            . '<span>' . Layout::icon('clock') . Helpers::esc($time) . '</span>'
+            . '</span>'
+            . '<span class="meta-row">' . $prices . '</span>'
+            . '<span class="btn btn-sm" style="margin-top:10px;">Buy Tickets</span>'
+            . '</a>';
+    }
+
+    // ---------- buy flow: game, gate, count, seats ----------
+
+    public static function gamePage(): string
+    {
+        $game = self::gameRow(Helpers::getInt('game_id', 0));
+        if ($game === null) {
+            Helpers::flash('error', 'Game not found.');
+            Helpers::redirect('index.php?page=events');
+        }
+        $summary = Seats::gateSummary((int) $game['id']);
+        $cards = '<div class="gate-grid">';
+        foreach ($summary as $row) {
+            $gate = $row['gate'];
+            $available = (int) $row['available'];
+            $perSeat = Tickets::priceFor((int) $game['id'], (int) $gate['section_id'], 'around_field');
+            $rows = json_decode((string) ($gate['rows_json'] ?? '[]'), true);
+            $rowCount = is_array($rows) ? count($rows) : 0;
+            $line = '<span class="gate-line"><span class="gatelab">Gate</span><span class="gatenum">' . (int) $gate['gate_number'] . '</span></span>'
+                . '<span class="gate-details"><b>' . number_format((int) $gate['seat_count']) . ' seats</b><br>'
+                . Helpers::esc($gate['section_name']) . '<br>'
+                . 'Rows: ' . $rowCount . '<br>'
+                . 'From ' . Helpers::money($perSeat) . ' per seat<br>'
+                . $available . ' available</span>';
+            if ($available <= 0) {
+                $cards .= '<span class="gate-card" data-tip="This gate is full">' . $line . '<br><span class="pill pill-red">Full</span></span>';
+            } else {
+                $cards .= '<a class="gate-card" href="index.php?page=count&amp;game_id=' . (int) $game['id'] . '&amp;gate_id=' . (int) $gate['id'] . '" data-tip="Pick Gate ' . (int) $gate['gate_number'] . '">' . $line . '</a>';
+            }
+        }
+        $cards .= '</div>';
+        $body = '<h1>' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '</h1>'
+            . '<p class="muted">' . Helpers::esc($game['league_name']) . ' - ' . Helpers::esc($game['stage']) . ' | '
+            . Helpers::esc(date('l, j F Y g:i A', strtotime($game['starts_at']))) . ' | '
+            . Helpers::esc($game['venue_name']) . '</p>'
+            . '<h2>Pick a gate</h2>' . $cards
+            . '<p class="muted">Gate staff can validate tickets offline with the printed manifest.</p>';
+        return self::wrap('Pick a gate', $body, 'index.php?page=events', 'events');
+    }
+
+    public static function countPage(): string
+    {
+        $game = self::gameRow(Helpers::getInt('game_id', 0));
+        $gateId = Helpers::getInt('gate_id', 0);
+        $gate = $gateId > 0 ? Database::fetch("SELECT * FROM gates WHERE id = ? LIMIT 1", [$gateId]) : null;
+        if ($game === null || $gate === null) {
+            Helpers::flash('error', 'Pick a game and a gate first.');
+            Helpers::redirect('index.php?page=events');
+        }
+        $state = self::buyState();
+        $count = isset($state['count']) ? (int) $state['count'] : 1;
+        $type = $state['type'] ?? 'around_field';
+        $perSeat = Tickets::priceFor((int) $game['id'], (int) $gate['section_id'], $type);
+        $types = '';
+        foreach (Tickets::TYPES as $key => $label) {
+            if ($key === 'season_pass') {
+                continue;
+            }
+            $checked = $type === $key ? ' checked' : '';
+            $types .= '<label data-tip="' . Helpers::esc($label) . '"><input type="radio" name="ticket_type" value="' . Helpers::esc($key) . '"' . $checked . '> ' . Helpers::esc($label) . '</label>';
+        }
+        $body = '<h1>How many seats?</h1>'
+            . '<p class="muted">' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . ', Gate ' . (int) $gate['gate_number'] . ', ' . Helpers::esc($gate['section_name'] ?? '') . '. From ' . Helpers::money($perSeat) . ' per seat.</p>'
+            . '<form class="form" method="post" action="index.php?page=count">'
+            . Helpers::csrfField()
+            . '<input type="hidden" name="action" value="pick_count">'
+            . '<input type="hidden" name="game_id" value="' . (int) $game['id'] . '">'
+            . '<input type="hidden" name="gate_id" value="' . (int) $gate['id'] . '">'
+            . '<label for="count">Number of seats</label>'
+            . '<p><button type="button" class="btn btn-ghost btn-sm" data-tip="One less seat" onclick="var f=document.getElementById(\'count\');f.value=Math.max(1,parseInt(f.value||\'1\',10)-1);">-</button> '
+            . '<input type="number" id="count" name="count" min="1" max="10" value="' . $count . '" style="width:80px;text-align:center;" data-tip="How many seats"> '
+            . '<button type="button" class="btn btn-ghost btn-sm" data-tip="One more seat" onclick="var f=document.getElementById(\'count\');f.value=Math.min(10,parseInt(f.value||\'1\',10)+1);">+</button></p>'
+            . '<h2>Ticket type</h2><div class="radio-list">' . $types . '</div>'
+            . '<p class="muted">Family seats are kept together in one row when possible.</p>'
+            . '<button class="btn btn-block" type="submit" data-tip="Continue to pick your seats">Pick seats</button>'
+            . '</form>';
+        return self::wrap('How many seats', $body, 'index.php?page=game&amp;game_id=' . (int) $game['id'], 'events');
+    }
+
+    public static function seatsPage(): string
+    {
+        $game = self::gameRow(Helpers::getInt('game_id', 0));
+        $gateId = Helpers::getInt('gate_id', 0);
+        $gate = $gateId > 0 ? Database::fetch(
+            "SELECT g.*, s.name AS section_name FROM gates g JOIN sections s ON s.id = g.section_id WHERE g.id = ? LIMIT 1",
+            [$gateId]
+        ) : null;
+        if ($game === null || $gate === null) {
+            Helpers::flash('error', 'Pick a game and a gate first.');
+            Helpers::redirect('index.php?page=events');
+        }
+        $state = self::buyState();
+        $count = isset($state['count']) ? max(1, min(10, (int) $state['count'])) : 1;
+        $type = $state['type'] ?? 'around_field';
+        if (!isset(Tickets::TYPES[$type])) {
+            $type = 'around_field';
+        }
+        $perSeat = Tickets::priceFor((int) $game['id'], (int) $gate['section_id'], $type);
+        $sessionKey = session_id();
+        $seats = Seats::gateSeats((int) $game['id'], (int) $gate['id'], $sessionKey);
+        $byRow = [];
+        foreach ($seats as $s) {
+            $byRow[$s['row_label']][] = $s;
+        }
+        ksort($byRow);
+        $map = '';
+        foreach ($byRow as $rowLabel => $rowSeats) {
+            $map .= '<div class="seat-row"><span class="row-label">' . Helpers::esc($rowLabel) . '</span>';
+            foreach ($rowSeats as $s) {
+                $st = $s['state'];
+                $label = 'Row ' . $s['row_label'] . ', Seat ' . (int) $s['seat_number'];
+                if ($st === 'sold' || $st === 'held') {
+                    $map .= '<button type="button" class="seat sold" disabled data-tip="' . Helpers::esc($label) . ' is taken">' . (int) $s['seat_number'] . '</button>';
+                } else {
+                    $sel = $st === 'held_by_me' ? ' sel' : '';
+                    $map .= '<button type="button" class="seat' . $sel . '" data-seat-id="' . (int) $s['id'] . '" aria-pressed="' . ($st === 'held_by_me' ? 'true' : 'false') . '" data-tip="' . Helpers::esc($label) . ', ' . Helpers::money($perSeat) . '">' . (int) $s['seat_number'] . '</button>';
+                }
+            }
+            $map .= '</div>';
+        }
+        $body = '<h1>Pick your seats</h1>'
+            . '<p class="muted">' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . ', Gate ' . (int) $gate['gate_number'] . ', ' . Helpers::esc($gate['section_name']) . '. ' . Helpers::esc(Tickets::TYPES[$type]) . ', ' . Helpers::money($perSeat) . ' per seat. Pick ' . $count . ' seat' . ($count > 1 ? 's' : '') . '.</p>'
+            . '<div class="legend"><span><span class="swatch avail"></span> Available</span><span><span class="swatch sel"></span> Selected</span><span><span class="swatch sold"></span> Sold</span></div>'
+            . '<form class="form" id="seatForm" method="post" action="index.php?page=seats" data-max-seats="' . $count . '" data-per-seat="' . $perSeat . '">'
+            . Helpers::csrfField()
+            . '<input type="hidden" name="action" value="pick_seats">'
+            . '<input type="hidden" name="game_id" value="' . (int) $game['id'] . '">'
+            . '<input type="hidden" name="gate_id" value="' . (int) $gate['id'] . '">'
+            . '<div id="pickedSeats"></div>'
+            . '<div class="seat-rows">' . $map . '</div>'
+            . '<p>Picked: <b id="pickedCount">0</b> seats. Total: <b id="pickedTotal">L$0</b></p>'
+            . '<button class="btn btn-block" type="submit" data-tip="Hold these seats and go to checkout">Hold seats and checkout</button>'
+            . '</form>';
+        if ($type === 'family') {
+            $body .= '<form class="form" method="post" action="index.php?page=seats" style="margin-top:10px;">'
+                . Helpers::csrfField()
+                . '<input type="hidden" name="action" value="auto_family">'
+                . '<input type="hidden" name="game_id" value="' . (int) $game['id'] . '">'
+                . '<input type="hidden" name="gate_id" value="' . (int) $gate['id'] . '">'
+                . '<button class="btn btn-ghost btn-block" type="submit" data-tip="Pick adjacent seats together in one row">Pick adjacent seats together</button>'
+                . '</form>';
+        }
+        return self::wrap('Pick your seats', $body, 'index.php?page=count&amp;game_id=' . (int) $game['id'] . '&amp;gate_id=' . (int) $gate['id'], 'events');
+    }
+
+    // ---------- checkout, pending, issued ----------
+
+    public static function checkoutPage(): string
+    {
+        $state = self::buyState();
+        $game = isset($state['game_id']) ? self::gameRow((int) $state['game_id']) : null;
+        $seatIds = $state['seat_ids'] ?? [];
+        if ($game === null || empty($seatIds) || empty($state['expires_at']) || strtotime((string) $state['expires_at']) <= time()) {
+            if (!empty($state['game_id'])) {
+                Seats::releaseHolds(session_id(), (int) $state['game_id']);
+            }
+            Helpers::flash('error', 'Your seat hold has expired. Please pick your seats again.');
+            Helpers::redirect('index.php?page=events');
+        }
+        $gate = Database::fetch(
+            "SELECT g.*, s.name AS section_name FROM gates g JOIN sections s ON s.id = g.section_id WHERE g.id = ? LIMIT 1",
+            [(int) ($state['gate_id'] ?? 0)]
+        );
+        $type = $state['type'] ?? 'around_field';
+        $seats = [];
+        $total = 0.0;
+        foreach ($seatIds as $sid) {
+            $seat = Database::fetch("SELECT * FROM seats WHERE id = ? LIMIT 1", [(int) $sid]);
+            if ($seat === null) {
+                continue;
+            }
+            $price = Tickets::priceFor((int) $game['id'], (int) $seat['section_id'], $type);
+            $total += $price;
+            $seats[] = ['seat' => $seat, 'price' => $price];
+        }
+        $seatList = '';
+        foreach ($seats as $row) {
+            $seatList .= '<div class="kv"><span>Row ' . Helpers::esc($row['seat']['row_label']) . ', Seat ' . (int) $row['seat']['seat_number'] . '</span><b>' . Helpers::money($row['price']) . '</b></div>';
+        }
+        $saved = $_SESSION['gts_checkout'] ?? [];
+        $name = Helpers::esc((string) ($saved['name'] ?? ''));
+        $email = Helpers::esc((string) ($saved['email'] ?? self::buyerEmail()));
+        $phone = Helpers::esc((string) ($saved['phone'] ?? self::buyerPhone()));
+        $typeRadios = '';
+        foreach (Tickets::TYPES as $key => $label) {
+            $checked = $type === $key ? ' checked' : '';
+            $typeRadios .= '<label data-tip="' . Helpers::esc($label) . '"><input type="radio" name="ticket_type" value="' . Helpers::esc($key) . '"' . $checked . '> ' . Helpers::esc($label) . '</label>';
+        }
+        $payRadios = '';
+        // Only the payment methods the Platform Owner switched on in
+        // Settings are offered. The first offered method is pre-selected.
+        $offered = self::offeredPaymentLabels();
+        if ($offered === []) {
+            $offered = self::PAYMENT_LABELS;
+        }
+        $firstOffered = array_key_first($offered);
+        foreach ($offered as $key => $label) {
+            $checked = $key === $firstOffered ? ' checked' : '';
+            $extra = $key === 'ussd' ? '<br><span class="muted">Dial *156*00# on your phone and pay, then tap "I have paid".</span>' : '';
+            $payRadios .= '<label data-tip="Pay with ' . Helpers::esc($label) . '"><input type="radio" name="payment_method" value="' . Helpers::esc($key) . '"' . $checked . '> ' . Helpers::esc($label) . $extra . '</label>';
+        }
+        $mode = gts_config('payments')['mode'] ?? 'test';
+        $body = '<h1>Checkout</h1>'
+            . '<div class="hold-banner">Your seats are held for <span data-countdown-to="' . Helpers::esc((string) $state['expires_at']) . '" data-expired-action="reload">10:00</span>. Complete checkout before the time runs out.</div>'
+            . '<div class="card"><h2>Your order</h2>'
+            . '<p><strong>' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . '</strong><br>'
+            . Helpers::esc(date('l, j F Y g:i A', strtotime($game['starts_at']))) . '<br>'
+            . 'Gate ' . (int) ($gate['gate_number'] ?? 0) . ', ' . Helpers::esc($gate['section_name'] ?? '') . '</p>'
+            . $seatList
+            . '<div class="kv"><span>Total</span><b>' . Helpers::money($total) . '</b></div></div>'
+            . '<form class="form" method="post" action="index.php?page=checkout">'
+            . Helpers::csrfField()
+            . '<input type="hidden" name="action" value="checkout">'
+            . '<label for="buyer_name">Your name</label>'
+            . '<input type="text" id="buyer_name" name="name" value="' . $name . '" required data-tip="Name on the ticket">'
+            . '<label for="buyer_email">Email</label>'
+            . '<input type="email" id="buyer_email" name="email" value="' . $email . '" required data-tip="Your ticket is emailed here">'
+            . '<label for="buyer_phone">Phone</label>'
+            . '<input type="tel" id="buyer_phone" name="phone" value="' . $phone . '" required data-tip="Phone for Mobile Money and reminders">'
+            . '<h2>Ticket type</h2><div class="radio-list">' . $typeRadios . '</div>'
+            . '<h2>Payment</h2><div class="radio-list">' . $payRadios . '</div>'
+            . ($mode === 'test' ? '<p class="muted">Test mode: no real money moves. The payment succeeds at once and your ticket shows on screen.</p>' : '')
+            . '<button class="btn btn-block" type="submit" data-tip="Pay and get your ticket">Pay ' . Helpers::money($total) . '</button>'
+            . '</form>';
+        return self::wrap('Checkout', $body, 'index.php?page=seats&amp;game_id=' . (int) $game['id'] . '&amp;gate_id=' . (int) ($state['gate_id'] ?? 0), 'events');
+    }
+
+    public static function pendingPage(): string
+    {
+        $order = Database::fetch("SELECT * FROM orders WHERE id = ? LIMIT 1", [Helpers::getInt('order_id', 0)]);
+        if ($order === null) {
+            Helpers::flash('error', 'Order not found.');
+            Helpers::redirect('index.php?page=events');
+        }
+        // The order belongs to the workspace it was bought in. A fan
+        // who switched workspace since paying is sent back to pick it.
+        $orderGame = Database::fetch("SELECT workspace_id FROM games WHERE id = ? LIMIT 1", [(int) $order['game_id']]);
+        if ($orderGame === null || (int) ($orderGame['workspace_id'] ?? 0) !== self::chosenWorkspaceId()) {
+            Helpers::flash('error', 'That order is in another workspace. Pick the right workspace first.');
+            Helpers::redirect('index.php?page=picker');
+        }
+        if ($order['status'] === 'paid') {
+            Helpers::redirect('index.php?page=issued&order_id=' . (int) $order['id']);
+        }
+        $body = '<h1>Waiting for payment</h1>'
+            . '<div class="card"><p>Order: <strong>' . Helpers::esc($order['order_code']) . '</strong></p>'
+            . '<p>Amount: <strong>' . Helpers::money((float) $order['total_amount']) . '</strong></p>'
+            . '<p>Dial <strong>*156*00#</strong> on your phone and pay for this order, then tap the button below.</p></div>'
+            . '<form class="form" method="post" action="index.php?page=pending">'
+            . Helpers::csrfField()
+            . '<input type="hidden" name="action" value="ussd_paid">'
+            . '<input type="hidden" name="order_id" value="' . (int) $order['id'] . '">'
+            . '<button class="btn btn-block" type="submit" data-tip="Check whether your payment arrived">I have paid</button>'
+            . '</form>'
+            . '<p><a class="btn btn-ghost" href="index.php?page=hub" data-tip="Back to home">Back to home</a></p>';
+        return self::wrap('Waiting for payment', $body, 'index.php?page=hub', 'events');
+    }
+
+    public static function issuedPage(): string
+    {
+        $order = Database::fetch("SELECT * FROM orders WHERE id = ? LIMIT 1", [Helpers::getInt('order_id', 0)]);
+        if ($order === null || $order['status'] !== 'paid') {
+            Helpers::flash('error', 'Ticket not found or not paid yet.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        // The order belongs to the workspace it was bought in. A fan
+        // who switched workspace since paying is sent back to pick it.
+        $orderGame = Database::fetch("SELECT workspace_id FROM games WHERE id = ? LIMIT 1", [(int) $order['game_id']]);
+        if ($orderGame === null || (int) ($orderGame['workspace_id'] ?? 0) !== self::chosenWorkspaceId()) {
+            Helpers::flash('error', 'That order is in another workspace. Pick the right workspace first.');
+            Helpers::redirect('index.php?page=picker');
+        }
+        $game = self::gameRow((int) $order['game_id']);
+        if ($game === null) {
+            $game = Database::fetch(
+                "SELECT g.*, l.name AS league_name FROM games g JOIN leagues l ON l.id = g.league_id WHERE g.id = ? LIMIT 1",
+                [(int) $order['game_id']]
+            );
+        }
+        $venue = self::venueFor($game);
+        $tickets = Tickets::ticketsForOrder((int) $order['id']);
+        $cards = '';
+        foreach ($tickets as $t) {
+            $cards .= TicketCard::render($t, $game, $venue, false, self::workspaceForGame($game));
+            $cards .= self::rotatingBlock($t);
+            $cards .= '<p><a class="btn btn-sm" href="ticket.php?code=' . Helpers::esc($t['ticket_code']) . '&amp;format=pdf" data-tip="Download this ticket as a PDF">Download PDF</a> '
+                . '<a class="btn btn-ghost btn-sm" href="ticket.php?code=' . Helpers::esc($t['ticket_code']) . '" data-tip="Open this ticket on its own page">View ticket</a></p>';
+        }
+        $mode = gts_config('mail')['mode'] ?? 'test';
+        $mailNote = $mode === 'test'
+            ? 'Test mode: the ticket email was saved to the test outbox, no real email was sent.'
+            : 'Your ticket was also emailed to ' . Helpers::esc($order['buyer_email']) . '.';
+        $body = '<h1>Your ticket is ready</h1>'
+            . '<p>Order <strong>' . Helpers::esc($order['order_code']) . '</strong>. ' . $mailNote . '</p>'
+            . $cards
+            . self::rotatingScript()
+            . '<p><a class="btn" href="index.php?page=mytickets" data-tip="See all your tickets">My Tickets</a> '
+            . '<a class="btn btn-ghost" href="index.php?page=hub" data-tip="Back to home">Home</a></p>'
+            . self::offlineNote();
+        return self::wrap('Your ticket', $body, 'index.php?page=hub', 'mytickets');
+    }
+
+    // ---------- My Tickets ----------
+
+    public static function myTicketsPage(): string
+    {
+        $phone = self::walletPhone();
+        $email = self::walletEmail();
+        $body = '<h1>My Tickets</h1>';
+        // Find my tickets sits at the very top of My Tickets, visible even
+        // when the wallet is empty, with the choice of phone number or
+        // email right there. The number or the email is the key to the
+        // wallet: no account, no password.
+        if ($phone !== '' || $email !== '') {
+            $label = $phone !== '' ? $phone : $email;
+            $body .= '<div class="card"><p><strong>Wallet: ' . Helpers::esc($label) . '</strong></p>'
+                . '<form class="form" method="post" action="index.php?page=mytickets">'
+                . Helpers::csrfField()
+                . '<input type="hidden" name="action" value="wallet_logout">'
+                . '<p><button class="btn btn-ghost btn-sm" type="submit" data-tip="Close this wallet on this device">Use a different number or email</button></p>'
+                . '</form></div>';
+        } else {
+            $sentTo = (string) ($_SESSION['gts_wallet_code_sent_to'] ?? '');
+            $sentChannel = (string) ($_SESSION['gts_wallet_code_channel'] ?? 'phone');
+            $body .= '<div class="card"><h2>Find my tickets</h2>'
+                . '<p class="muted">Use the phone number or the email you bought with. We send a one time code by SMS or by email, and the code loads your tickets. No account, no password.</p>'
+                . '<form class="form" method="post" action="index.php?page=mytickets">'
+                . Helpers::csrfField()
+                . '<input type="hidden" name="action" value="wallet_send_code">'
+                . '<p><label><input type="radio" name="channel" value="phone" ' . ($sentChannel === 'email' ? '' : 'checked') . ' data-tip="Send the code by SMS"> Phone number</label> '
+                . '<label><input type="radio" name="channel" value="email" ' . ($sentChannel === 'email' ? 'checked' : '') . ' data-tip="Send the code by email"> Email</label></p>'
+                . '<div id="wallet_phone_row"><label for="wallet_phone">Phone number</label>'
+                . '<input type="tel" id="wallet_phone" name="phone" value="' . Helpers::esc($sentChannel !== 'email' && $sentTo !== '' ? $sentTo : self::buyerPhone()) . '" data-tip="Phone number used when you bought the ticket"></div>'
+                . '<div id="wallet_email_row"><label for="wallet_email">Email</label>'
+                . '<input type="email" id="wallet_email" name="email" value="' . Helpers::esc($sentChannel === 'email' && $sentTo !== '' ? $sentTo : self::buyerEmail()) . '" data-tip="Email used when you bought the ticket"></div>'
+                . '<p><button class="btn" type="submit" data-tip="Send me a code">Send me a code</button></p>'
+                . '</form>'
+                . '<script>(function(){var p=document.querySelector(\'input[name="channel"][value="phone"]\'),e=document.querySelector(\'input[name="channel"][value="email"]\'),pr=document.getElementById(\'wallet_phone_row\'),er=document.getElementById(\'wallet_email_row\');function t(){var em=e.checked;pr.style.display=em?\'none\':\'\';er.style.display=em?\'\':\'none\';}if(p&&e){p.addEventListener(\'change\',t);e.addEventListener(\'change\',t);t();}})();</script>';
+            if ($sentTo !== '') {
+                $byMail = $sentChannel === 'email';
+                $body .= '<form class="form" method="post" action="index.php?page=mytickets">'
+                    . Helpers::csrfField()
+                    . '<input type="hidden" name="action" value="wallet_verify_code">'
+                    . '<input type="hidden" name="channel" value="' . Helpers::esc($sentChannel) . '">'
+                    . '<input type="hidden" name="' . ($byMail ? 'email' : 'phone') . '" value="' . Helpers::esc($sentTo) . '">'
+                    . '<label for="wallet_code">Code from the ' . ($byMail ? 'email' : 'SMS') . '</label>'
+                    . '<input type="text" id="wallet_code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required data-tip="Six digit code from the ' . ($byMail ? 'email' : 'SMS') . '">'
+                    . '<p><button class="btn" type="submit" data-tip="Load my tickets into the wallet">Load my tickets</button></p>'
+                    . '</form>'
+                    . '<p class="muted">Code sent to ' . Helpers::esc($sentTo) . '. It expires in 60 seconds.</p>';
+            }
+            $body .= '</div>';
+        }
+        if ($phone !== '' || $email !== '') {
+            // The wallet shows only this workspace's tickets. A fan who
+            // bought in another workspace sees those tickets only after
+            // switching to that workspace.
+            $wsId = self::chosenWorkspaceId();
+            $orders = $phone !== '' ? Tickets::ordersForPhone($phone, $wsId) : Tickets::ordersForBuyer($email, '', $wsId);
+            $shown = 0;
+            foreach ($orders as $order) {
+                if ($order['status'] !== 'paid') {
+                    continue;
+                }
+                $game = Database::fetch(
+                    "SELECT g.*, l.name AS league_name FROM games g JOIN leagues l ON l.id = g.league_id WHERE g.id = ? LIMIT 1",
+                    [(int) $order['game_id']]
+                );
+                if ($game === null) {
+                    continue;
+                }
+                $venue = self::venueFor($game);
+                foreach (Tickets::ticketsForOrder((int) $order['id']) as $t) {
+                    // Refunded tickets stay in the wallet so the fan can
+                    // see what happened to their refund: approved and
+                    // waiting for payment, or paid and closed.
+                    if ($t['status'] !== 'valid' && $t['status'] !== 'used' && $t['status'] !== 'refunded' && $t['status'] !== 'refunded_paid') {
+                        continue;
+                    }
+                    $shown++;
+                    $body .= TicketCard::render($t, $game, $venue, false, self::workspaceForGame($game));
+                    $body .= self::rotatingBlock($t);
+                    $body .= self::ticketActions($t, $order);
+                }
+            }
+            if ($shown === 0) {
+                $games = self::publishedGames();
+                if (!empty($games)) {
+                    $first = $games[0];
+                    $venue = self::venueFor($first);
+                    $body .= '<h2>What your ticket looks like</h2>'
+                        . '<p class="muted">You have no tickets yet. This is a sample ticket.</p>'
+                        . TicketCard::sample($first, $venue, self::workspaceForGame($first));
+                } else {
+                    $body .= '<p class="muted">You have no tickets yet.</p>';
+                }
+            }
+            $body .= self::rotatingScript();
+        } else {
+            $games = self::publishedGames();
+            if (!empty($games)) {
+                $first = $games[0];
+                $venue = self::venueFor($first);
+                $body .= '<h2>What your ticket looks like</h2>'
+                    . '<p class="muted">Enter your phone number above to find your tickets. This is a sample ticket.</p>'
+                    . TicketCard::sample($first, $venue, self::workspaceForGame($first));
+            }
+        }
+        if ($phone !== '') {
+            $body .= self::passCards($phone);
+        }
+        $body .= self::seasonPassForm() . self::waitlistForm() . self::offlineNote();
+        return self::wrap('My Tickets', $body, 'index.php?page=hub', 'mytickets');
+    }
+
+    /**
+     * Season pass cards for the wallet phone. A pass is a different ticket
+     * kind from a single game ticket: its QR stays valid for the whole
+     * league, admits once per game, and expires at the end of the league.
+     * The card shows the league name, its end date, and how many games
+     * the pass has been used for.
+     */
+    private static function passCards(string $phone): string
+    {
+        $passes = Tickets::passesForPhone($phone, self::chosenWorkspaceId());
+        if (empty($passes)) {
+            return '';
+        }
+        $out = '<h2>Season passes</h2>';
+        foreach ($passes as $pass) {
+            $league = Tickets::passLeague($pass);
+            $ends = Tickets::passEndsAt($pass);
+            $used = Tickets::passGamesUsed((int) $pass['id']);
+            $expired = Tickets::passExpired($pass);
+            $qr = Qr::dataUri(Tickets::passQrPayload($pass));
+            $out .= '<article class="ticket">'
+                . '<div class="ticket-header"><span class="ticket-org"><strong>Season pass</strong></span>'
+                . ($expired ? '<span class="pill pill-grey">Expired</span>' : '<span class="pill pill-green">Valid</span>')
+                . '<span class="ticket-brand">GIIN Tickets</span></div>'
+                . '<h3 style="padding:12px 14px 0;margin:0;">' . Helpers::esc($league['name'] ?? 'Season pass') . ' ' . Helpers::esc($league['season'] ?? '') . '</h3>'
+                . '<div class="ticket-grid">'
+                . '<div class="tk-row"><span class="tk-label">Ends</span><span class="tk-value">' . Helpers::esc($ends !== null ? date('l, j F Y', strtotime($ends)) : 'End of the league') . '</span></div>'
+                . '<div class="tk-row"><span class="tk-label">Games used</span><span class="tk-value">' . $used . '</span></div>'
+                . '<div class="tk-row"><span class="tk-label">Pass code</span><span class="tk-value">' . Helpers::esc($pass['pass_code']) . '</span></div>'
+                . '<div class="tk-row"><span class="tk-label">Holder</span><span class="tk-value">' . Helpers::esc($pass['buyer_name']) . '</span></div>'
+                . '</div>'
+                . '<p class="ticket-qr"><img src="' . $qr . '" width="180" height="180" alt="Season pass QR code"></p>'
+                . '<p class="ticket-note">One admission per game. The pass stays valid until the end of the league.</p>'
+                . '</article>';
+        }
+        return $out;
+    }
+
+    private static function ticketActions(array $ticket, array $order): string
+    {
+        $id = (int) $ticket['id'];
+        $refund = Database::fetch("SELECT * FROM refunds WHERE ticket_id = ? ORDER BY id DESC LIMIT 1", [$id]);
+        $refundStatus = (string) ($refund['status'] ?? '');
+        if ($ticket['status'] === 'used') {
+            return '<p class="muted">Ticket status: used.</p>';
+        }
+        if ($ticket['status'] === 'refunded') {
+            return '<p class="muted">Your refund was approved. The money is on its way to you. Your seat stays held until the money reaches you.</p>';
+        }
+        if ($ticket['status'] === 'refunded_paid') {
+            return '<p class="muted">Your refund was paid. The money has been sent to you. This ticket is closed and the seat is free again.</p>';
+        }
+        $out = '<p><a class="btn btn-sm" href="ticket.php?code=' . Helpers::esc($ticket['ticket_code']) . '&amp;format=pdf" data-tip="Download this ticket as a PDF">Download PDF</a></p>';
+        if ($refundStatus === 'requested') {
+            // A request is already waiting: no second request, no
+            // transfer and no resale while the admin looks at it.
+            $out .= '<p class="muted">Refund requested. The workspace admin is looking at it and will contact you on your phone number or email.</p>';
+            return $out;
+        }
+        if ($refundStatus === 'rejected') {
+            $out .= '<p class="muted">Your refund request was not approved. Your ticket is still valid and you can still use it.</p>';
+        }
+        $out .= '<details class="fold"><summary>' . Layout::icon('users') . ' Transfer this ticket</summary>'
+            . '<form class="form" method="post" action="index.php?page=mytickets">'
+            . Helpers::csrfField()
+            . '<input type="hidden" name="action" value="transfer">'
+            . '<input type="hidden" name="ticket_id" value="' . $id . '">'
+            . '<label>New holder name</label><input type="text" name="to_name" required data-tip="Name of the new holder">'
+            . '<label>New holder email</label><input type="email" name="to_email" required data-tip="Email of the new holder">'
+            . '<p><button class="btn btn-sm" type="submit" data-tip="Move this ticket to the new holder">Transfer</button></p>'
+            . '</form></details>';
+        $out .= '<details class="fold"><summary>' . Layout::icon('check') . ' Ask for a refund</summary>'
+            . '<form class="form" method="post" action="index.php?page=mytickets">'
+            . Helpers::csrfField()
+            . '<input type="hidden" name="action" value="refund">'
+            . '<input type="hidden" name="ticket_id" value="' . $id . '">'
+            . '<label>Reason</label><input type="text" name="reason" required data-tip="Why do you want a refund">'
+            . '<p><button class="btn btn-sm" type="submit" data-tip="Send a refund request">Request refund</button></p>'
+            . '</form></details>';
+        $out .= '<form class="form" method="post" action="index.php?page=mytickets">'
+            . Helpers::csrfField()
+            . '<input type="hidden" name="action" value="resale">'
+            . '<input type="hidden" name="ticket_id" value="' . $id . '">'
+            . '<input type="hidden" name="order_id" value="' . (int) $order['id'] . '">'
+            . '<p><button class="btn btn-ghost btn-sm" type="submit" data-tip="List this ticket for resale at face value">List for resale at face value (' . Helpers::money((float) $ticket['price']) . ')</button></p>'
+            . '</form>';
+        return $out;
+    }
+
+    private static function seasonPassForm(): string
+    {
+        $ws = self::workspace();
+        if ($ws === null) {
+            return '';
+        }
+        $leagues = Database::fetchAll(
+            "SELECT * FROM leagues WHERE workspace_id = ? AND status = 'published' ORDER BY name",
+            [(int) $ws['id']]
+        );
+        if (empty($leagues)) {
+            return '';
+        }
+        $options = '';
+        foreach ($leagues as $league) {
+            $options .= '<option value="' . (int) $league['id'] . '">' . Helpers::esc($league['name']) . ' ' . Helpers::esc($league['season']) . '</option>';
+        }
+        $priceRow = Database::fetch(
+            "SELECT setting_value FROM settings WHERE workspace_id = ? AND setting_key = 'season_pass_price' LIMIT 1",
+            [(int) $ws['id']]
+        );
+        $price = $priceRow !== null ? (float) $priceRow['setting_value'] : 3500.0;
+        return '<div class="card"><h2>Season pass</h2>'
+            . '<p class="muted">One pass for the whole league: ' . Helpers::money($price) . '.</p>'
+            . '<form class="form" method="post" action="index.php?page=mytickets">'
+            . Helpers::csrfField()
+            . '<input type="hidden" name="action" value="season_pass">'
+            . '<label>League</label><select name="league_id" data-tip="League for the season pass">' . $options . '</select>'
+            . '<label>Your name</label><input type="text" name="name" value="' . Helpers::esc((string) ($_SESSION['gts_buyer_name'] ?? '')) . '" required data-tip="Name on the season pass">'
+            . '<label>Email</label><input type="email" name="email" value="' . Helpers::esc(self::buyerEmail()) . '" required data-tip="Email for the season pass">'
+            . '<label>Phone</label><input type="tel" name="phone" value="' . Helpers::esc(self::buyerPhone()) . '" required data-tip="Phone for the season pass">'
+            . '<p><button class="btn" type="submit" data-tip="Buy a season pass">Buy season pass (' . Helpers::money($price) . ')</button></p>'
+            . '</form></div>';
+    }
+
+    private static function waitlistForm(): string
+    {
+        $games = self::publishedGames();
+        if (empty($games)) {
+            return '';
+        }
+        $options = '';
+        foreach ($games as $game) {
+            $options .= '<option value="' . (int) $game['id'] . '">' . Helpers::esc($game['home_team']) . ' vs ' . Helpers::esc($game['away_team']) . ' (' . Helpers::esc(date('j M Y', strtotime($game['starts_at']))) . ')</option>';
+        }
+        return '<div class="card"><h2>Join the waitlist</h2>'
+            . '<p class="muted">When a game is full, join the waitlist and we will tell you if seats open up.</p>'
+            . '<form class="form" method="post" action="index.php?page=mytickets">'
+            . Helpers::csrfField()
+            . '<input type="hidden" name="action" value="waitlist">'
+            . '<label>Game</label><select name="game_id" data-tip="Game to wait for">' . $options . '</select>'
+            . '<label>Your name</label><input type="text" name="name" required data-tip="Your name">'
+            . '<label>Email</label><input type="email" name="email" value="' . Helpers::esc(self::buyerEmail()) . '" required data-tip="Your email">'
+            . '<label>Phone</label><input type="tel" name="phone" value="' . Helpers::esc(self::buyerPhone()) . '" required data-tip="Your phone">'
+            . '<label>Seats wanted</label><input type="number" name="seats_wanted" min="1" max="10" value="1" data-tip="How many seats">'
+            . '<p><button class="btn btn-ghost" type="submit" data-tip="Join the waitlist for this game">Join waitlist</button></p>'
+            . '</form></div>';
+    }
+
+    // ---------- POST handling ----------
+
+    private static function handlePost(): void
+    {
+        Helpers::requireCsrf();
+        $action = Helpers::post('action', '');
+        switch ($action) {
+            case 'wallet_send_code':
+                self::postWalletSendCode();
+                break;
+            case 'wallet_verify_code':
+                self::postWalletVerifyCode();
+                break;
+            case 'wallet_logout':
+                self::postWalletLogout();
+                break;
+            case 'pick_count':
+                self::postPickCount();
+                break;
+            case 'pick_seats':
+                self::postPickSeats();
+                break;
+            case 'auto_family':
+                self::postAutoFamily();
+                break;
+            case 'checkout':
+                self::postCheckout();
+                break;
+            case 'ussd_paid':
+                self::postUssdPaid();
+                break;
+            case 'transfer':
+                self::postTransfer();
+                break;
+            case 'refund':
+                self::postRefund();
+                break;
+            case 'resale':
+                self::postResale();
+                break;
+            case 'waitlist':
+                self::postWaitlist();
+                break;
+            case 'season_pass':
+                self::postSeasonPass();
+                break;
+            default:
+                Helpers::flash('error', 'Unknown action. Please try again.');
+                Helpers::redirect('index.php?page=hub');
+        }
+    }
+
+    /**
+     * Guest wallet, step 1: send a one time code by SMS to the phone
+     * number, or by email to the email address. The number or the email
+     * is the key to the wallet. The code lives for 60 seconds only.
+     */
+    private static function postWalletSendCode(): void
+    {
+        $channel = Helpers::post('channel', 'phone') === 'email' ? 'email' : 'phone';
+        if ($channel === 'email') {
+            $email = EmailCodes::normalize(Helpers::post('email', ''));
+            if (!EmailCodes::valid($email)) {
+                Helpers::flash('error', 'Enter a valid email address.');
+                Helpers::redirect('index.php?page=mytickets');
+            }
+            $result = EmailCodes::requestCode($email);
+            if ($result['ok']) {
+                $_SESSION['gts_wallet_code_sent_to'] = $email;
+                $_SESSION['gts_wallet_code_channel'] = 'email';
+                $_SESSION['gts_buyer_email'] = $email;
+                $mode = gts_config('mail')['mode'] ?? 'test';
+                $note = $mode === 'test' ? ' (Test mode: the email is logged, nothing is really sent.)' : '';
+                Helpers::flash('ok', $result['message'] . $note);
+            } else {
+                Helpers::flash('error', $result['message']);
+            }
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        $phone = PhoneCodes::normalize(Helpers::post('phone', ''));
+        if (!PhoneCodes::valid($phone)) {
+            Helpers::flash('error', 'Enter a valid phone number.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        $result = PhoneCodes::requestCode($phone);
+        if ($result['ok']) {
+            $_SESSION['gts_wallet_code_sent_to'] = $phone;
+            $_SESSION['gts_wallet_code_channel'] = 'phone';
+            $_SESSION['gts_buyer_phone'] = $phone;
+            $mode = gts_config('sms')['mode'] ?? 'test';
+            $note = $mode === 'test' ? ' (Test mode: the SMS is logged, nothing is really sent.)' : '';
+            Helpers::flash('ok', $result['message'] . $note);
+        } else {
+            Helpers::flash('error', $result['message']);
+        }
+        Helpers::redirect('index.php?page=mytickets');
+    }
+
+    /** Guest wallet, step 2: the code from the SMS or the email opens the wallet. */
+    private static function postWalletVerifyCode(): void
+    {
+        $channel = Helpers::post('channel', (string) ($_SESSION['gts_wallet_code_channel'] ?? 'phone')) === 'email' ? 'email' : 'phone';
+        $code = Helpers::post('code', '');
+        if ($channel === 'email') {
+            $email = EmailCodes::normalize(Helpers::post('email', (string) ($_SESSION['gts_wallet_code_sent_to'] ?? '')));
+            if ($email === '' || !EmailCodes::verifyCode($email, $code)) {
+                Helpers::flash('error', 'That code did not match. Check the email and try again, or ask for a new code.');
+                Helpers::redirect('index.php?page=mytickets');
+            }
+            self::unlockWalletEmail($email);
+            unset($_SESSION['gts_wallet_code_sent_to'], $_SESSION['gts_wallet_code_channel']);
+            Helpers::flash('ok', 'Your tickets are loaded.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        $phone = PhoneCodes::normalize(Helpers::post('phone', (string) ($_SESSION['gts_wallet_code_sent_to'] ?? '')));
+        if ($phone === '' || !PhoneCodes::verifyCode($phone, $code)) {
+            Helpers::flash('error', 'That code did not match. Check the SMS and try again, or ask for a new code.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        self::unlockWallet($phone);
+        unset($_SESSION['gts_wallet_code_sent_to'], $_SESSION['gts_wallet_code_channel']);
+        Helpers::flash('ok', 'Your tickets are loaded.');
+        Helpers::redirect('index.php?page=mytickets');
+    }
+
+    /** Close the wallet on this device. */
+    private static function postWalletLogout(): void
+    {
+        self::lockWallet();
+        Helpers::redirect('index.php?page=mytickets');
+    }
+
+    private static function postPickCount(): void
+    {
+        $game = self::gameRow(Helpers::postInt('game_id', 0));
+        $gateId = Helpers::postInt('gate_id', 0);
+        $count = max(1, min(10, Helpers::postInt('count', 1)));
+        $type = Helpers::post('ticket_type', 'around_field');
+        if ($game === null || $gateId <= 0 || !isset(Tickets::TYPES[$type]) || $type === 'season_pass') {
+            Helpers::flash('error', 'Pick a game, a gate, a seat count and a ticket type.');
+            Helpers::redirect('index.php?page=events');
+        }
+        $state = self::buyState();
+        $state['game_id'] = (int) $game['id'];
+        $state['gate_id'] = $gateId;
+        $state['count'] = $count;
+        $state['type'] = $type;
+        $state['seat_ids'] = [];
+        $state['expires_at'] = null;
+        self::saveBuyState($state);
+        Helpers::redirect('index.php?page=seats&game_id=' . (int) $game['id'] . '&gate_id=' . $gateId);
+    }
+
+    /** Plain text list of the nearest free seats to one that was just taken. */
+    private static function nearestFreeText(int $gameId, int $gateId, int $seatId): string
+    {
+        $near = Seats::nearestFree($gameId, $gateId, $seatId, 3);
+        if ($near === []) {
+            return '';
+        }
+        $labels = [];
+        foreach ($near as $s) {
+            $labels[] = 'Row ' . $s['row_label'] . ' Seat ' . (int) $s['seat_number'];
+        }
+        return ' Nearest free seats in this gate: ' . implode(', ', $labels) . '.';
+    }
+
+    private static function postPickSeats(): void
+    {
+        $game = self::gameRow(Helpers::postInt('game_id', 0));
+        $gateId = Helpers::postInt('gate_id', 0);
+        $state = self::buyState();
+        $count = isset($state['count']) ? (int) $state['count'] : 1;
+        $raw = $_POST['seat_ids'] ?? [];
+        $seatIds = [];
+        if (is_array($raw)) {
+            foreach ($raw as $sid) {
+                $seatIds[] = (int) $sid;
+            }
+        }
+        $seatIds = array_values(array_unique($seatIds));
+        $back = 'index.php?page=seats&game_id=' . (int) ($game['id'] ?? 0) . '&gate_id=' . $gateId;
+        if ($game === null || $gateId <= 0) {
+            Helpers::flash('error', 'Pick a game and a gate first.');
+            Helpers::redirect('index.php?page=events');
+        }
+        if (empty($seatIds)) {
+            Helpers::flash('error', 'Pick at least one seat on the map first.');
+            Helpers::redirect($back);
+        }
+        if (count($seatIds) > $count) {
+            Helpers::flash('error', 'You asked for ' . $count . ' seat' . ($count > 1 ? 's' : '') . '. Pick no more than that.');
+            Helpers::redirect($back);
+        }
+        foreach ($seatIds as $sid) {
+            $seat = Database::fetch("SELECT * FROM seats WHERE id = ? LIMIT 1", [$sid]);
+            if ($seat === null || (int) $seat['gate_id'] !== $gateId) {
+                Helpers::flash('error', 'One of the seats you picked is not in this gate. Pick again.');
+                Helpers::redirect($back);
+            }
+        }
+        $result = Seats::holdSeats(session_id(), (int) $game['id'], $seatIds);
+        if (!empty($result['errors']) || count($result['held']) !== count($seatIds)) {
+            $msg = !empty($result['errors']) ? $result['errors'][0] : 'Some seats are no longer available. Pick again.';
+            if (!empty($result['failed'])) {
+                $msg .= self::nearestFreeText((int) $game['id'], $gateId, (int) $result['failed'][0]);
+            }
+            Helpers::flash('error', $msg);
+            Helpers::redirect($back);
+        }
+        $state['game_id'] = (int) $game['id'];
+        $state['gate_id'] = $gateId;
+        $state['seat_ids'] = $result['held'];
+        $state['expires_at'] = $result['expires_at'];
+        self::saveBuyState($state);
+        Helpers::redirect('index.php?page=checkout');
+    }
+
+    private static function postAutoFamily(): void
+    {
+        $game = self::gameRow(Helpers::postInt('game_id', 0));
+        $gateId = Helpers::postInt('gate_id', 0);
+        $state = self::buyState();
+        $count = isset($state['count']) ? (int) $state['count'] : 1;
+        $back = 'index.php?page=seats&game_id=' . (int) ($game['id'] ?? 0) . '&gate_id=' . $gateId;
+        if ($game === null || $gateId <= 0) {
+            Helpers::flash('error', 'Pick a game and a gate first.');
+            Helpers::redirect('index.php?page=events');
+        }
+        $ids = Seats::adjacentSeats((int) $game['id'], $gateId, $count, session_id());
+        if (empty($ids)) {
+            Helpers::flash('error', 'No ' . $count . ' adjacent seats are free in this gate. Try another gate.');
+            Helpers::redirect($back);
+        }
+        $result = Seats::holdSeats(session_id(), (int) $game['id'], $ids);
+        if (count($result['held']) !== count($ids)) {
+            $msg = 'Those seats were just taken. Try again.';
+            if (!empty($result['failed'])) {
+                $msg .= self::nearestFreeText((int) $game['id'], $gateId, (int) $result['failed'][0]);
+            }
+            Helpers::flash('error', $msg);
+            Helpers::redirect($back);
+        }
+        $state['game_id'] = (int) $game['id'];
+        $state['gate_id'] = $gateId;
+        $state['seat_ids'] = $result['held'];
+        $state['expires_at'] = $result['expires_at'];
+        self::saveBuyState($state);
+        Helpers::redirect('index.php?page=checkout');
+    }
+
+    private static function postCheckout(): void
+    {
+        $state = self::buyState();
+        $game = isset($state['game_id']) ? self::gameRow((int) $state['game_id']) : null;
+        $seatIds = $state['seat_ids'] ?? [];
+        if ($game === null || empty($seatIds)) {
+            Helpers::flash('error', 'Your seats are gone. Please pick your seats again.');
+            Helpers::redirect('index.php?page=events');
+        }
+        $name = Helpers::post('name', '');
+        $email = Helpers::post('email', '');
+        $phone = Helpers::post('phone', '');
+        $type = Helpers::post('ticket_type', $state['type'] ?? 'around_field');
+        $method = Helpers::post('payment_method', 'mtn_momo');
+        $_SESSION['gts_checkout'] = ['name' => $name, 'email' => $email, 'phone' => $phone];
+        $errors = [];
+        if ($name === '') {
+            $errors[] = 'Enter your name.';
+        }
+        if (!Helpers::validEmail($email)) {
+            $errors[] = 'Enter a valid email address.';
+        }
+        if ($phone === '') {
+            $errors[] = 'Enter your phone number.';
+        }
+        if (!isset(Tickets::TYPES[$type])) {
+            $errors[] = 'Pick a ticket type.';
+        }
+        if (!isset(self::PAYMENT_LABELS[$method])) {
+            $errors[] = 'Pick a payment method.';
+        }
+        if (!empty($errors)) {
+            Helpers::flash('error', implode(' ', $errors));
+            Helpers::redirect('index.php?page=checkout');
+        }
+        $items = [];
+        foreach ($seatIds as $sid) {
+            $items[] = ['seat_id' => (int) $sid, 'ticket_type' => $type, 'holder_name' => $name];
+        }
+        $buyer = ['name' => $name, 'email' => $email, 'phone' => $phone];
+        $orderErrors = [];
+        $order = Tickets::createOrder((int) $game['id'], $buyer, $items, $method, session_id(), $orderErrors);
+        if ($order === null) {
+            $msg = !empty($orderErrors) ? implode(' ', $orderErrors) : 'Could not create the order. Please pick your seats again.';
+            foreach ($seatIds as $sid) {
+                if (Seats::seatState((int) $game['id'], (int) $sid, session_id()) !== 'held_by_me') {
+                    $msg .= self::nearestFreeText((int) $game['id'], (int) ($state['gate_id'] ?? 0), (int) $sid);
+                    break;
+                }
+            }
+            Helpers::flash('error', $msg);
+            Helpers::redirect('index.php?page=seats&game_id=' . (int) $game['id'] . '&gate_id=' . (int) ($state['gate_id'] ?? 0));
+        }
+        $_SESSION['gts_buyer_email'] = $email;
+        $_SESSION['gts_buyer_phone'] = $phone;
+        $_SESSION['gts_buyer_name'] = $name;
+        // Same device unlock: the ticket appears in My Tickets at once,
+        // no code needed on this device.
+        self::unlockWallet($phone);
+        self::saveBuyState([]);
+        $result = Payments::chargeOrder($order, $method);
+        if ($result['status'] === 'success') {
+            Tickets::confirmPayment((int) $order['id'], $result['provider_ref']);
+            Helpers::flash('ok', 'Payment accepted. Your ticket is ready.');
+            Helpers::redirect('index.php?page=issued&order_id=' . (int) $order['id']);
+        }
+        if ($result['status'] === 'pending') {
+            Helpers::flash('info', $result['message']);
+            Helpers::redirect('index.php?page=pending&order_id=' . (int) $order['id']);
+        }
+        Tickets::failPayment((int) $order['id']);
+        Helpers::flash('error', $result['message'] !== '' ? $result['message'] : 'Payment failed. Your seats were released. Please try again.');
+        Helpers::redirect('index.php?page=seats&game_id=' . (int) $game['id'] . '&gate_id=' . (int) ($state['gate_id'] ?? 0));
+    }
+
+    private static function postUssdPaid(): void
+    {
+        $orderId = Helpers::postInt('order_id', 0);
+        $order = Database::fetch("SELECT * FROM orders WHERE id = ? LIMIT 1", [$orderId]);
+        if ($order === null) {
+            Helpers::flash('error', 'Order not found.');
+            Helpers::redirect('index.php?page=events');
+        }
+        $orderGame = Database::fetch("SELECT workspace_id FROM games WHERE id = ? LIMIT 1", [(int) $order['game_id']]);
+        if ($orderGame === null || (int) ($orderGame['workspace_id'] ?? 0) !== self::chosenWorkspaceId()) {
+            Helpers::flash('error', 'That order is in another workspace. Pick the right workspace first.');
+            Helpers::redirect('index.php?page=picker');
+        }
+        if ($order['status'] === 'paid') {
+            Helpers::redirect('index.php?page=issued&order_id=' . $orderId);
+        }
+        $mode = gts_config('payments')['mode'] ?? 'test';
+        if ($mode === 'test') {
+            $pay = Database::fetch(
+                "SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+                [$orderId]
+            );
+            $ref = $pay !== null && $pay['provider_ref'] !== '' ? $pay['provider_ref'] : 'TEST-' . Helpers::code(10);
+            if (Tickets::confirmPayment($orderId, $ref)) {
+                Helpers::redirect('index.php?page=issued&order_id=' . $orderId);
+            }
+        }
+        Helpers::flash('info', 'Payment not confirmed yet. If you paid, wait a moment and tap "I have paid" again.');
+        Helpers::redirect('index.php?page=pending&order_id=' . $orderId);
+    }
+
+    private static function ownedTicket(int $ticketId): ?array
+    {
+        // Ownership is the wallet phone first, the session email second.
+        $phone = self::walletPhone();
+        $email = self::buyerEmail();
+        if ($phone === '' && $email === '') {
+            return null;
+        }
+        $ticket = Database::fetch("SELECT * FROM tickets WHERE id = ? LIMIT 1", [$ticketId]);
+        if ($ticket === null) {
+            return null;
+        }
+        // The ticket belongs to the workspace of its game. A ticket
+        // from another workspace cannot be transferred, refunded or
+        // resold from this workspace's wallet.
+        $ticketGame = Database::fetch("SELECT workspace_id FROM games WHERE id = ? LIMIT 1", [(int) $ticket['game_id']]);
+        if ($ticketGame === null || (int) ($ticketGame['workspace_id'] ?? 0) !== self::chosenWorkspaceId()) {
+            return null;
+        }
+        $order = Database::fetch("SELECT * FROM orders WHERE id = ? LIMIT 1", [(int) $ticket['order_id']]);
+        if ($order === null) {
+            return null;
+        }
+        $byPhone = $phone !== '' && PhoneCodes::normalize((string) $order['buyer_phone']) === $phone;
+        $byEmail = $email !== '' && $order['buyer_email'] === $email;
+        if (!$byPhone && !$byEmail) {
+            return null;
+        }
+        return ['ticket' => $ticket, 'order' => $order];
+    }
+
+    private static function postTransfer(): void
+    {
+        $owned = self::ownedTicket(Helpers::postInt('ticket_id', 0));
+        if ($owned === null) {
+            Helpers::flash('error', 'That ticket was not found in your wallet.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        $toName = Helpers::post('to_name', '');
+        $toEmail = Helpers::post('to_email', '');
+        if ($toName === '' || !Helpers::validEmail($toEmail)) {
+            Helpers::flash('error', 'Enter the new holder name and a valid email.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        $ok = Tickets::transfer((int) $owned['ticket']['id'], $toName, $toEmail, $owned['order']['buyer_name']);
+        Helpers::flash($ok ? 'ok' : 'error', $ok ? 'Ticket transferred to ' . $toName . '.' : 'This ticket cannot be transferred now.');
+        Helpers::redirect('index.php?page=mytickets');
+    }
+
+    private static function postRefund(): void
+    {
+        $owned = self::ownedTicket(Helpers::postInt('ticket_id', 0));
+        if ($owned === null) {
+            Helpers::flash('error', 'That ticket was not found in your wallet.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        $result = Tickets::requestRefund((int) $owned['ticket']['id'], Helpers::post('reason', ''));
+        Helpers::flash($result['ok'] ? 'ok' : 'error', $result['message']);
+        Helpers::redirect('index.php?page=mytickets');
+    }
+
+    private static function postResale(): void
+    {
+        $owned = self::ownedTicket(Helpers::postInt('ticket_id', 0));
+        if ($owned === null) {
+            Helpers::flash('error', 'That ticket was not found in your wallet.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        $result = Tickets::listForResale((int) $owned['ticket']['id'], (int) $owned['order']['id']);
+        Helpers::flash($result['ok'] ? 'ok' : 'error', $result['message']);
+        Helpers::redirect('index.php?page=mytickets');
+    }
+
+    private static function postWaitlist(): void
+    {
+        $game = self::gameRow(Helpers::postInt('game_id', 0));
+        $name = Helpers::post('name', '');
+        $email = Helpers::post('email', '');
+        $phone = Helpers::post('phone', '');
+        $seats = max(1, min(10, Helpers::postInt('seats_wanted', 1)));
+        if ($game === null || $name === '' || !Helpers::validEmail($email) || $phone === '') {
+            Helpers::flash('error', 'Pick a game and enter your name, a valid email and a phone number.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        Tickets::joinWaitlist((int) $game['id'], ['name' => $name, 'email' => $email, 'phone' => $phone], $seats);
+        Helpers::flash('ok', 'You are on the waitlist for ' . $game['home_team'] . ' vs ' . $game['away_team'] . '.');
+        Helpers::redirect('index.php?page=mytickets');
+    }
+
+    private static function postSeasonPass(): void
+    {
+        $ws = self::workspace();
+        $leagueId = Helpers::postInt('league_id', 0);
+        $name = Helpers::post('name', '');
+        $email = Helpers::post('email', '');
+        $phone = Helpers::post('phone', '');
+        $league = $ws === null ? null : Database::fetch(
+            "SELECT * FROM leagues WHERE id = ? AND workspace_id = ? AND status = 'published' LIMIT 1",
+            [$leagueId, (int) $ws['id']]
+        );
+        if ($league === null || $name === '' || !Helpers::validEmail($email) || $phone === '') {
+            Helpers::flash('error', 'Pick a league and enter your name, a valid email and a phone number.');
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        if (PlatformSettings::isMaintenance()) {
+            Helpers::flash('error', PlatformSettings::maintenanceMessage());
+            Helpers::redirect('index.php?page=mytickets');
+        }
+        $priceRow = Database::fetch(
+            "SELECT setting_value FROM settings WHERE workspace_id = ? AND setting_key = 'season_pass_price' LIMIT 1",
+            [(int) $ws['id']]
+        );
+        $price = $priceRow !== null ? (float) $priceRow['setting_value'] : 3500.0;
+        $pass = Tickets::issueSeasonPass((int) $ws['id'], (int) $league['id'], ['name' => $name, 'email' => $email, 'phone' => $phone], $price);
+        $_SESSION['gts_buyer_email'] = $email;
+        $_SESSION['gts_buyer_phone'] = $phone;
+        self::unlockWallet($phone);
+        Helpers::flash('ok', 'Season pass issued for ' . $league['name'] . '. Pass code: ' . $pass['pass_code'] . '.');
+        Helpers::redirect('index.php?page=mytickets');
+    }
+}

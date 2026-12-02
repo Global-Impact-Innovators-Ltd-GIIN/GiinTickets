@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="GIIN Tickets logo">
+  <defs>
+    <linearGradient id="peak" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#f2a900"/>
+      <stop offset="1" stop-color="#ff7a1a"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="12" fill="#0b2a6b"/>
+  <path d="M32 10 L52 50 H12 Z" fill="url(#peak)"/>
+  <path d="M32 22 L44 50 H20 Z" fill="#0b2a6b"/>
+  <rect x="18" y="42" width="5" height="8" rx="1" fill="#6a5ba4"/>
+  <rect x="25" y="38" width="5" height="12" rx="1" fill="#6a5ba4"/>
+  <rect x="32" y="42" width="5" height="8" rx="1" fill="#6a5ba4"/>
+  <rect x="39" y="38" width="5" height="12" rx="1" fill="#6a5ba4"/>
+  <circle cx="32" cy="10" r="3" fill="#f2a900"/>
+</svg>

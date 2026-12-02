@@ -1,0 +1,8 @@
+# GIIN Tickets: never commit config, storage, local databases or OS files.
+config/config.php
+storage/
+*.sqlite
+*.sqlite-journal
+.DS_Store
+Thumbs.db
+/tmp/
